@@ -1,10 +1,34 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Set
+from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy.orm import Session
 
 from app.models import AlertRule, Asset, Environment, utcnow
+
+
+def sanitize_asset_target(raw_target: str, item: Dict[str, Any]) -> str:
+    """脱敏目标地址，确保数据库与前端展示永远不落盘账号密码。"""
+    target = (raw_target or "").strip()
+    if not target:
+        mysql_cfg = item.get("mysql")
+        if isinstance(mysql_cfg, dict) and mysql_cfg.get("host"):
+            host = str(mysql_cfg["host"]).strip()
+            port = int(mysql_cfg.get("port", 3306))
+            return f"{host}:{port}"
+        return ""
+
+    if "://" in target:
+        parsed = urlsplit(target)
+        host = parsed.hostname or ""
+        if parsed.scheme in ("mysql", "mysql+pymysql"):
+            port = parsed.port or 3306
+            return f"{host}:{port}" if host else ""
+        if parsed.username or parsed.password:
+            netloc = f"{host}:{parsed.port}" if parsed.port else host
+            return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, ""))
+    return target
 
 DEFAULT_ENVIRONMENTS: List[Dict[str, Any]] = [
     {"code": "prod", "name": "Production", "region": "region-a", "sort_order": 1},
@@ -88,6 +112,7 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                 env_map[env_code] = env_obj
 
             asset = db.query(Asset).filter(Asset.asset_key == asset_key).first()
+            safe_target = sanitize_asset_target(str(item.get("target") or ""), item)
             if asset is None:
                 asset = Asset(
                     asset_key=asset_key,
@@ -95,7 +120,7 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                     category=str(item.get("category", "infra")),
                     asset_type=str(item.get("asset_type", "host")),
                     name=str(item.get("name") or asset_key),
-                    target=str(item.get("target") or ""),
+                    target=safe_target,
                     collector_type=str(item.get("collector_type") or "node_exporter"),
                     heartbeat_timeout_seconds=int(item.get("heartbeat_timeout_seconds", 60)),
                     status="healthy",
@@ -109,7 +134,7 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                 asset.category = str(item.get("category", asset.category))
                 asset.asset_type = str(item.get("asset_type", asset.asset_type))
                 asset.name = str(item.get("name") or asset.name)
-                asset.target = str(item.get("target") or asset.target)
+                asset.target = safe_target
                 asset.collector_type = str(item.get("collector_type") or asset.collector_type)
                 asset.labels = item.get("labels") or {}
             stats["assets"] += 1

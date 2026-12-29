@@ -1,12 +1,34 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
 import yaml
+
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_env_vars(value: Any) -> Any:
+    """递归展开 YAML 字符串中的 ${VAR} 与 ${VAR:-default} 环境变量占位符。"""
+    if isinstance(value, str):
+        def _replace(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            default_val = match.group(2)
+            env_val = os.getenv(var_name)
+            if env_val is not None and env_val != "":
+                return env_val
+            return default_val if default_val is not None else ""
+
+        return _ENV_VAR_RE.sub(_replace, value)
+    if isinstance(value, list):
+        return [_expand_env_vars(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _expand_env_vars(v) for k, v in value.items()}
+    return value
 
 
 def _split_csv(value: str) -> List[str]:
@@ -72,7 +94,7 @@ class Settings:
 
 
 def load_yaml_config(config_path: str) -> Dict[str, Any]:
-    """加载声明式 YAML 配置；若目标文件不存在则返回空字典。"""
+    """加载声明式 YAML 配置并展开 ${ENV_VAR}；若目标文件不存在则返回空字典。"""
     if not config_path:
         return {}
     path = Path(config_path)
@@ -80,4 +102,6 @@ def load_yaml_config(config_path: str) -> Dict[str, Any]:
         return {}
     with path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    return _expand_env_vars(data)

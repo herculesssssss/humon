@@ -64,6 +64,7 @@ export interface AlertEventItem {
 
 export interface AssetDetail extends AssetItem {
   range: string;
+  diagnostics?: Record<string, string>;
   series: Record<string, SeriesPoint[]>;
   events: AlertEventItem[];
 }

@@ -309,22 +309,38 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                           </td>
                         </>
                       )}
-                      {category === "db" && (
-                        <>
-                          <td className="px-2.5 py-3">
-                            <MiniBar value={a.metrics["db.connections.usage_pct"]?.value} />
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["db.slow_queries.rate"]?.value)}
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["db.replication.lag_s"]?.value, " s")}
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["db.qps"]?.value)}
-                          </td>
-                        </>
-                      )}
+                      {category === "db" && (() => {
+                        const ioVal = a.metrics["db.replication.io_running"]?.value;
+                        const sqlVal = a.metrics["db.replication.sql_running"]?.value;
+                        const ioBroken = ioVal !== undefined && ioVal < 1;
+                        const sqlBroken = sqlVal !== undefined && sqlVal < 1;
+                        return (
+                          <>
+                            <td className="px-2.5 py-3">
+                              <MiniBar value={a.metrics["db.connections.usage_pct"]?.value} />
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {fmtNum(a.metrics["db.slow_queries.rate"]?.value)}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {ioBroken || sqlBroken ? (
+                                <span className="inline-flex items-center rounded-[4px] border border-[#fecaca] bg-[#fef2f2] px-1.5 py-0.5 text-xs font-medium text-[#b91c1c]">
+                                  {ioBroken && sqlBroken
+                                    ? t("db.rep.brokenBoth")
+                                    : ioBroken
+                                    ? t("db.rep.brokenIo")
+                                    : t("db.rep.brokenSql")}
+                                </span>
+                              ) : (
+                                fmtNum(a.metrics["db.replication.lag_s"]?.value, " s")
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {fmtNum(a.metrics["db.qps"]?.value)}
+                            </td>
+                          </>
+                        );
+                      })()}
                       {category === "service" && (
                         <>
                           <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">

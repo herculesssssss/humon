@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import hash_password
 from app.collectors.mock import MockCollector
+from app.collectors.mysql import MySQLCollector, MySQLExporterCollector
 from app.collectors.node_exporter import NodeExporterCollector
 from app.config import Settings, load_yaml_config
 from app.db import Base, create_db_engine, create_session_factory
@@ -143,6 +144,8 @@ def create_app(
     metric_store = SQLiteMetricStore()
     mock_collector = MockCollector()
     node_exporter_collector = NodeExporterCollector()
+    mysql_collector = MySQLCollector.from_yaml(yaml_data)
+    mysqld_exporter_collector = MySQLExporterCollector.from_yaml(yaml_data)
     notifier = wecom_notifier or WeComNotifier()
     alert_engine = AlertEngine(
         notifier=notifier,
@@ -169,6 +172,8 @@ def create_app(
                         mock_collector.collect_once(db, metric_store)
                     if cfg.collector_mode in ("real", "hybrid"):
                         await node_exporter_collector.collect_once(db, metric_store)
+                        await mysql_collector.collect_once(db, metric_store)
+                        await mysqld_exporter_collector.collect_once(db, metric_store)
                     check_agent_heartbeats(db, metric_store)
                     alert_engine.evaluate(db, metric_store)
                     await alert_engine.flush_due_batches(db)
@@ -208,6 +213,8 @@ def create_app(
     app.state.metric_store = metric_store
     app.state.mock_collector = mock_collector
     app.state.node_exporter_collector = node_exporter_collector
+    app.state.mysql_collector = mysql_collector
+    app.state.mysqld_exporter_collector = mysqld_exporter_collector
     app.state.wecom_notifier = notifier
     app.state.alert_engine = alert_engine
 

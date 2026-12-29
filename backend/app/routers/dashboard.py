@@ -219,6 +219,15 @@ def get_asset_detail(
         latest_metrics=latest_map.get(asset.id, {}),
         active_alerts=active_count,
     )
+    diagnostics: Dict[str, str] = {}
+    if asset.collector_type == "mysql" and hasattr(request.app.state, "mysql_collector"):
+        diagnostics = request.app.state.mysql_collector.get_diagnostics(asset.asset_key)
+    elif asset.collector_type == "mysqld_exporter" and hasattr(
+        request.app.state, "mysqld_exporter_collector"
+    ):
+        diagnostics = request.app.state.mysqld_exporter_collector.get_diagnostics(asset.asset_key)
+    if diagnostics:
+        detail["diagnostics"] = diagnostics
     detail["range"] = time_range
     detail["series"] = series
     detail["events"] = [

@@ -118,8 +118,17 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
     }
   };
 
+  const ioRunning = detail?.metrics["db.replication.io_running"]?.value;
+  const sqlRunning = detail?.metrics["db.replication.sql_running"]?.value;
+  const repLag = detail?.metrics["db.replication.lag_s"]?.value;
+  const hasReplication = ioRunning !== undefined || sqlRunning !== undefined;
+
   const seriesEntries = Object.entries(detail?.series || {}).filter(
-    ([name]) => !name.endsWith(".up") && name !== "service.restarts.1h"
+    ([name]) =>
+      !name.endsWith(".up") &&
+      name !== "service.restarts.1h" &&
+      (!hasReplication ||
+        (name !== "db.replication.io_running" && name !== "db.replication.sql_running"))
   );
 
   const heartbeat = detail
@@ -221,8 +230,81 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                       </button>
                     );
                   })}
+                  {detail.diagnostics?.mysql_version && (
+                    <span className="ml-auto rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs tabular-nums text-[#525252]">
+                      MySQL {detail.diagnostics.mysql_version}
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {/* MySQL 主从复制状态面板（存在主从指标时展示） */}
+              {hasReplication && (
+                <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+                  <div className="flex items-center justify-between border-b border-[#ededed] bg-[#fafafa] px-4 py-2.5">
+                    <span className="text-[13px] font-semibold text-[#111111]">
+                      {t("db.rep.title")}
+                    </span>
+                    {detail.diagnostics?.source_host && (
+                      <span className="text-xs tabular-nums text-[#525252]">
+                        {t("db.rep.source")}: {detail.diagnostics.source_host}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 divide-x divide-[#ededed]">
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-[#6b7280]">{t("db.rep.io")}</div>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-flex items-center rounded-[4px] border px-2 py-0.5 text-xs font-medium ${
+                            ioRunning !== undefined && ioRunning >= 1
+                              ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
+                              : "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                          }`}
+                        >
+                          {ioRunning !== undefined && ioRunning >= 1
+                            ? t("db.rep.running")
+                            : t("db.rep.stopped")}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-[#6b7280]">{t("db.rep.sql")}</div>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-flex items-center rounded-[4px] border px-2 py-0.5 text-xs font-medium ${
+                            sqlRunning !== undefined && sqlRunning >= 1
+                              ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
+                              : "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                          }`}
+                        >
+                          {sqlRunning !== undefined && sqlRunning >= 1
+                            ? t("db.rep.running")
+                            : t("db.rep.stopped")}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="px-4 py-3">
+                      <div className="text-xs text-[#6b7280]">{t("db.rep.lag")}</div>
+                      <div className="mt-1 text-[14px] font-semibold tabular-nums text-[#111111]">
+                        {formatMetricValue(repLag, "s")}
+                      </div>
+                    </div>
+                  </div>
+                  {detail.diagnostics?.replication_error && (
+                    <div className="border-t border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-xs text-[#b91c1c]">
+                      {detail.diagnostics.replication_error}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 采集诊断错误提示（如连通失败或权限不足） */}
+              {(detail.diagnostics?.last_error || detail.diagnostics?.replication_note) && (
+                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-xs text-[#b91c1c]">
+                  {detail.diagnostics.last_error || detail.diagnostics.replication_note}
+                </div>
+              )}
 
               {/* 深色开发模式尖峰注入工具条 */}
               {(collectorMode === "mock" || collectorMode === "hybrid") &&

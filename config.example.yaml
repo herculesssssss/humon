@@ -22,6 +22,7 @@ environments:
     sort_order: 3
 
 # Example Pull targets (optional; humon-agent Push nodes auto-register without editing this file)
+# Supports ${ENV_VAR} and ${ENV_VAR:-default} substitution so secrets are never committed in YAML.
 assets: []
 #  - asset_key: node-app-01
 #    env: prod
@@ -34,6 +35,35 @@ assets: []
 #      role: app
 #      zone: az-a
 #      os: linux
+#
+#  # Direct MySQL Pull (read-only user with REPLICATION CLIENT + PROCESS privileges)
+#  - asset_key: prod-mysql-primary
+#    env: prod
+#    category: db
+#    asset_type: mysql
+#    name: mysql-primary
+#    collector_type: mysql
+#    target: 10.0.0.21:3306
+#    mysql:
+#      user: humon_monitor
+#      password: ${MYSQL_PROD_MONITOR_PASS}
+#      connect_timeout: 5
+#      ssl: false
+#    labels:
+#      engine: mysql
+#      role: primary
+#
+#  # Prometheus mysqld_exporter Pull (reuses existing exporter, no DB password in Humon)
+#  - asset_key: prod-mysql-replica-01
+#    env: prod
+#    category: db
+#    asset_type: mysql
+#    name: mysql-replica-01
+#    collector_type: mysqld_exporter
+#    target: http://10.0.0.22:9104/metrics
+#    labels:
+#      engine: mysql
+#      role: replica
 
 # Example declarative alert rules using Label Selectors
 alert_rules:
@@ -88,5 +118,38 @@ alert_rules:
     operator: ">"
     threshold: 5
     for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: MySQL Instance Offline
+    severity: critical
+    selector:
+      category: db
+      asset_type: mysql
+    metric_name: db.up
+    operator: "=="
+    threshold: 0
+    for_count: 1
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: MySQL Replication IO Stopped
+    severity: critical
+    selector:
+      category: db
+      asset_type: mysql
+    metric_name: db.replication.io_running
+    operator: "=="
+    threshold: 0
+    for_count: 1
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: MySQL Replication SQL Stopped
+    severity: critical
+    selector:
+      category: db
+      asset_type: mysql
+    metric_name: db.replication.sql_running
+    operator: "=="
+    threshold: 0
+    for_count: 1
     cooldown_seconds: 300
     is_enabled: true

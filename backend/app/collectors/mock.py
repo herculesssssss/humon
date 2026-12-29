@@ -368,6 +368,14 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
         if (
             metrics.get("db.connections.usage_pct", 0.0) >= 85.0
             or metrics.get("db.replication.lag_s", 0.0) >= 10.0
+            or (
+                "db.replication.io_running" in metrics
+                and metrics["db.replication.io_running"] < 1.0
+            )
+            or (
+                "db.replication.sql_running" in metrics
+                and metrics["db.replication.sql_running"] < 1.0
+            )
         ):
             return "critical"
         if (

@@ -62,7 +62,7 @@ class Asset(Base):
     labels_json = Column(Text, nullable=False, default="{}")
     collector_type = Column(
         String(32), nullable=False, default="mock"
-    )  # mock | humon_agent | node_exporter
+    )  # mock | humon_agent | node_exporter | mysql | mysqld_exporter
     heartbeat_timeout_seconds = Column(Integer, nullable=False, default=60)
     status = Column(String(32), nullable=False, default="healthy")  # healthy | warning | critical | down
     source = Column(String(32), nullable=False, default="config")  # config | agent | ui
