@@ -27,7 +27,45 @@ _IGNORED_FS_TYPES = {
     "cgroup2",
     "autofs",
     "ramfs",
+    "devfs",
+    "tracefs",
+    "debugfs",
+    "pstore",
+    "mqueue",
+    "hugetlbfs",
+    "fusectl",
+    "securityfs",
+    "configfs",
+    "rpc_pipefs",
+    "nsfs",
+    "efivarfs",
+    "iso9660",
+    "udf",
+    "binfmt_misc",
 }
+_IGNORED_MOUNT_PREFIXES = (
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/boot",
+    "/snap",
+    "/var/lib/docker",
+    "/var/lib/containerd",
+    "/var/lib/kubelet",
+    "/System/Volumes",
+)
+
+
+def _is_ignored_mount(mountpoint: str, fstype: str) -> bool:
+    if not mountpoint or fstype.lower() in _IGNORED_FS_TYPES:
+        return True
+    if mountpoint == "/":
+        return False
+    for prefix in _IGNORED_MOUNT_PREFIXES:
+        if mountpoint == prefix or mountpoint.startswith(prefix + "/"):
+            return True
+    return False
 
 
 @dataclass
@@ -94,6 +132,7 @@ class NodeExporterCollector:
         net_tx = 0.0
         fs_size: Dict[str, float] = {}
         fs_avail: Dict[str, float] = {}
+        fs_device: Dict[str, str] = {}
 
         for s in samples:
             if s.name == "node_cpu_seconds_total":
@@ -117,8 +156,10 @@ class NodeExporterCollector:
             elif s.name in ("node_filesystem_size_bytes", "node_filesystem_avail_bytes"):
                 fstype = s.labels.get("fstype", "")
                 mount = s.labels.get("mountpoint", "")
-                if not mount or fstype in _IGNORED_FS_TYPES:
+                if _is_ignored_mount(mount, fstype):
                     continue
+                if s.labels.get("device"):
+                    fs_device[mount] = s.labels["device"]
                 if s.name == "node_filesystem_size_bytes":
                     fs_size[mount] = s.value
                 else:
@@ -159,17 +200,30 @@ class NodeExporterCollector:
             mem_pct = max(0.0, min(100.0, (1.0 - mem_avail / mem_total) * 100.0))
             results.append(("infra.mem.usage_pct", round(mem_pct, 2), "%"))
 
-        # 优先取根分区 '/'，若无则取最大真实分区
-        disk_mount = "/" if "/" in fs_size and "/" in fs_avail else None
-        if disk_mount is None and fs_size:
-            candidates = [m for m in fs_size if m in fs_avail and fs_size[m] > 0]
-            if candidates:
-                disk_mount = max(candidates, key=lambda m: fs_size[m])
-        if disk_mount and fs_size.get(disk_mount, 0.0) > 0:
-            disk_pct = max(
-                0.0, min(100.0, (1.0 - fs_avail[disk_mount] / fs_size[disk_mount]) * 100.0)
-            )
-            results.append(("infra.disk.usage_pct", round(disk_pct, 2), "%"))
+        # 多盘监控：按块设备去重后为每个真实分区上报分盘指标，同时将最高使用率写入 infra.disk.usage_pct
+        valid_mounts = [m for m in fs_size if m in fs_avail and fs_size[m] > 0]
+        # 优先保留根分区 '/'，其余按路径长短排序以便同一设备 bind mount 去重
+        valid_mounts.sort(key=lambda m: (0 if m == "/" else 1, len(m), m))
+        seen_devices = set()
+        disk_usages: List[float] = []
+        bytes_per_gb = float(1024 ** 3)
+        for mount in valid_mounts:
+            dev = fs_device.get(mount, "")
+            if dev and dev in seen_devices:
+                continue
+            if dev:
+                seen_devices.add(dev)
+            size_bytes = fs_size[mount]
+            avail_bytes = max(0.0, min(size_bytes, fs_avail[mount]))
+            used_bytes = size_bytes - avail_bytes
+            pct = max(0.0, min(100.0, (used_bytes / size_bytes) * 100.0))
+            disk_usages.append(pct)
+            results.append((f"infra.disk.usage_pct[{mount}]", round(pct, 2), "%"))
+            results.append((f"infra.disk.used_gb[{mount}]", round(used_bytes / bytes_per_gb, 2), "GB"))
+            results.append((f"infra.disk.total_gb[{mount}]", round(size_bytes / bytes_per_gb, 2), "GB"))
+
+        if disk_usages:
+            results.append(("infra.disk.usage_pct", round(max(disk_usages), 2), "%"))
 
         if load_1m is not None:
             results.append(("infra.load.1m", round(load_1m, 2), ""))

@@ -46,8 +46,59 @@ export function getMetricMeta(name: string): MetricMeta | undefined {
 
 export function getMetricLabel(name: string, locale: Locale): string {
   const meta = METRIC_MAP[name];
-  if (!meta) return name;
-  return locale === "zh" ? meta.zh : meta.en;
+  if (meta) return locale === "zh" ? meta.zh : meta.en;
+  const mountMatch = /^infra\.disk\.usage_pct\[(.+)\]$/.exec(name);
+  if (mountMatch) {
+    const mount = mountMatch[1];
+    return locale === "zh" ? `磁盘使用率 (${mount})` : `Disk Usage (${mount})`;
+  }
+  return name;
+}
+
+export interface DiskPartitionInfo {
+  mount: string;
+  role: "system" | "data";
+  usagePct: number;
+  usedGb?: number;
+  totalGb?: number;
+}
+
+const DISK_MOUNT_METRIC_RE = /^infra\.disk\.(usage_pct|used_gb|total_gb)\[(.+)\]$/;
+
+export function isPerMountDiskMetric(name: string): boolean {
+  return DISK_MOUNT_METRIC_RE.test(name);
+}
+
+export function parseDiskPartitions(
+  metrics: Record<string, { value: number }> | undefined
+): DiskPartitionInfo[] {
+  if (!metrics) return [];
+  const items: DiskPartitionInfo[] = [];
+  for (const [name, snap] of Object.entries(metrics)) {
+    const match = /^infra\.disk\.usage_pct\[(.+)\]$/.exec(name);
+    if (!match) continue;
+    const mount = match[1];
+    const isSystem = mount === "/" || /^c:\\?$/i.test(mount);
+    items.push({
+      mount,
+      role: isSystem ? "system" : "data",
+      usagePct: snap.value,
+      usedGb: metrics[`infra.disk.used_gb[${mount}]`]?.value,
+      totalGb: metrics[`infra.disk.total_gb[${mount}]`]?.value,
+    });
+  }
+  return items.sort((a, b) => {
+    if (a.role !== b.role) return a.role === "system" ? -1 : 1;
+    return a.mount.localeCompare(b.mount);
+  });
+}
+
+export function formatDiskCapacity(usedGb?: number, totalGb?: number): string {
+  if (totalGb === undefined || Number.isNaN(totalGb)) return "—";
+  const fmtSize = (gb: number) =>
+    gb >= 1024 ? `${(gb / 1024).toFixed(2)} TB` : `${gb >= 100 ? gb.toFixed(0) : gb.toFixed(1)} GB`;
+  if (usedGb === undefined || Number.isNaN(usedGb)) return fmtSize(totalGb);
+  return `${fmtSize(usedGb)} / ${fmtSize(totalGb)}`;
 }
 
 export function formatMetricValue(value: number | undefined, unit = "", digits?: number): string {

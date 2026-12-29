@@ -70,7 +70,7 @@ func Load(args []string) (Config, error) {
 	target := fs.String("target", envOrDefault("HUMON_TARGET", ""), "Node target IP or address (auto-detected if empty)")
 	labelsRaw := fs.String("labels", envOrDefault("HUMON_LABELS", ""), "Comma-separated labels (e.g. role=api,zone=az-a)")
 	interval := fs.Duration("interval", defaultInterval, "Collection interval (minimum 5s)")
-	diskPath := fs.String("disk-path", envOrDefault("HUMON_DISK_PATH", "/"), "Primary filesystem mount path")
+	diskPath := fs.String("disk-path", envOrDefault("HUMON_DISK_PATH", ""), "Comma-separated mount paths to monitor (empty = auto-discover all real disks)")
 	once := fs.Bool("once", false, "Collect and push once then exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -98,9 +98,6 @@ func Load(args []string) (Config, error) {
 	}
 	if cfg.Interval < 5*time.Second {
 		cfg.Interval = 5 * time.Second
-	}
-	if cfg.DiskPath == "" {
-		cfg.DiskPath = "/"
 	}
 	return cfg, nil
 }

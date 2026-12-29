@@ -82,6 +82,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     p95: true,
     err: true,
   });
+  const [hoveredTrend, setHoveredTrend] = useState<"infra" | "service" | null>(null);
 
   const infraAssets = useMemo(
     () => (data?.assets || []).filter((a) => a.category === "infra"),
@@ -407,7 +408,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
           </div>
 
-          <div className="h-52 w-full">
+          <div
+            className="h-52 w-full"
+            onMouseEnter={() => setHoveredTrend("infra")}
+            onMouseLeave={() => setHoveredTrend((prev) => (prev === "infra" ? null : prev))}
+          >
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
                 syncId="overview-trends"
@@ -432,6 +437,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 />
                 <ReferenceLine y={85} stroke="#fca5a5" strokeDasharray="3 3" />
                 <Tooltip
+                  isAnimationActive={false}
+                  cursor={{ stroke: "#a3a3a3", strokeWidth: 1, strokeDasharray: "3 3" }}
+                  wrapperStyle={
+                    hoveredTrend === "infra"
+                      ? { zIndex: 20, pointerEvents: "none" }
+                      : { display: "none" }
+                  }
                   contentStyle={CHART_TOOLTIP_STYLE}
                   itemStyle={{ color: "#ffffff" }}
                   labelStyle={{ color: "#d4d4d4", marginBottom: "4px" }}
@@ -538,7 +550,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
           </div>
 
-          <div className="h-52 w-full">
+          <div
+            className="h-52 w-full"
+            onMouseEnter={() => setHoveredTrend("service")}
+            onMouseLeave={() => setHoveredTrend((prev) => (prev === "service" ? null : prev))}
+          >
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
                 syncId="overview-trends"
@@ -572,6 +588,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   width={38}
                 />
                 <Tooltip
+                  isAnimationActive={false}
+                  cursor={{ stroke: "#a3a3a3", strokeWidth: 1, strokeDasharray: "3 3" }}
+                  wrapperStyle={
+                    hoveredTrend === "service"
+                      ? { zIndex: 20, pointerEvents: "none" }
+                      : { display: "none" }
+                  }
                   contentStyle={CHART_TOOLTIP_STYLE}
                   itemStyle={{ color: "#ffffff" }}
                   labelStyle={{ color: "#d4d4d4", marginBottom: "4px" }}

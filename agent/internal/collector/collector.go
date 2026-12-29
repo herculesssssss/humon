@@ -2,9 +2,11 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,17 +40,105 @@ type Payload struct {
 
 // HostCollector 采集宿主机 CPU/内存/磁盘/网络/负载指标。
 type HostCollector struct {
-	diskPath  string
+	diskPaths []string
 	prevNetTS time.Time
 	prevRx    uint64
 	prevTx    uint64
 }
 
-func NewHostCollector(diskPath string) *HostCollector {
-	if diskPath == "" {
-		diskPath = "/"
+func NewHostCollector(diskPathSpec string) *HostCollector {
+	var paths []string
+	for _, raw := range strings.Split(diskPathSpec, ",") {
+		p := strings.TrimSpace(raw)
+		if p != "" && strings.ToLower(p) != "auto" {
+			paths = append(paths, p)
+		}
 	}
-	return &HostCollector{diskPath: diskPath}
+	return &HostCollector{diskPaths: paths}
+}
+
+var ignoredFSTypes = map[string]bool{
+	"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true,
+	"proc": true, "sysfs": true, "cgroup": true, "cgroup2": true,
+	"autofs": true, "ramfs": true, "devfs": true, "tracefs": true,
+	"debugfs": true, "pstore": true, "mqueue": true, "hugetlbfs": true,
+	"fusectl": true, "securityfs": true, "configfs": true, "rpc_pipefs": true,
+	"nsfs": true, "efivarfs": true, "iso9660": true, "udf": true, "binfmt_misc": true,
+}
+
+var ignoredMountPrefixes = []string{
+	"/proc", "/sys", "/dev", "/run", "/boot", "/snap",
+	"/var/lib/docker", "/var/lib/containerd", "/var/lib/kubelet",
+	"/System/Volumes", "/private/var/vm",
+}
+
+func isIgnoredMount(mountpoint, fstype string) bool {
+	if mountpoint == "" || ignoredFSTypes[strings.ToLower(fstype)] {
+		return true
+	}
+	if mountpoint == "/" {
+		return false
+	}
+	for _, prefix := range ignoredMountPrefixes {
+		if mountpoint == prefix || strings.HasPrefix(mountpoint, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// discoverMountpoints 自动发现系统盘与全部真实数据盘挂载点（按块设备去重）。
+func (c *HostCollector) discoverMountpoints(ctx context.Context) []string {
+	if len(c.diskPaths) > 0 {
+		return c.diskPaths
+	}
+	parts, err := disk.PartitionsWithContext(ctx, false)
+	if err != nil || len(parts) == 0 {
+		return []string{"/"}
+	}
+	filtered := make([]disk.PartitionStat, 0, len(parts))
+	for _, p := range parts {
+		if isIgnoredMount(p.Mountpoint, p.Fstype) {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) == 0 {
+		return []string{"/"}
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].Mountpoint == "/" {
+			return true
+		}
+		if filtered[j].Mountpoint == "/" {
+			return false
+		}
+		if len(filtered[i].Mountpoint) != len(filtered[j].Mountpoint) {
+			return len(filtered[i].Mountpoint) < len(filtered[j].Mountpoint)
+		}
+		return filtered[i].Mountpoint < filtered[j].Mountpoint
+	})
+
+	seenDev := make(map[string]bool)
+	seenMount := make(map[string]bool)
+	mounts := make([]string, 0, len(filtered))
+	for _, p := range filtered {
+		if seenMount[p.Mountpoint] {
+			continue
+		}
+		if p.Device != "" && seenDev[p.Device] {
+			continue
+		}
+		seenMount[p.Mountpoint] = true
+		if p.Device != "" {
+			seenDev[p.Device] = true
+		}
+		mounts = append(mounts, p.Mountpoint)
+	}
+	if len(mounts) == 0 {
+		return []string{"/"}
+	}
+	return mounts
 }
 
 func round2(v float64) float64 {
@@ -109,10 +199,28 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 		})
 	}
 
-	if du, err := disk.UsageWithContext(ctx, c.diskPath); err == nil && du != nil {
+	mounts := c.discoverMountpoints(ctx)
+	const bytesPerGB = float64(1024 * 1024 * 1024)
+	maxDiskPct := -1.0
+	for _, mount := range mounts {
+		du, err := disk.UsageWithContext(ctx, mount)
+		if err != nil || du == nil || du.Total == 0 {
+			continue
+		}
+		pct := round2(du.UsedPercent)
+		if pct > maxDiskPct {
+			maxDiskPct = pct
+		}
+		metrics = append(metrics,
+			MetricItem{Name: fmt.Sprintf("infra.disk.usage_pct[%s]", mount), Value: pct, Unit: "%"},
+			MetricItem{Name: fmt.Sprintf("infra.disk.used_gb[%s]", mount), Value: round2(float64(du.Used) / bytesPerGB), Unit: "GB"},
+			MetricItem{Name: fmt.Sprintf("infra.disk.total_gb[%s]", mount), Value: round2(float64(du.Total) / bytesPerGB), Unit: "GB"},
+		)
+	}
+	if maxDiskPct >= 0 {
 		metrics = append(metrics, MetricItem{
 			Name:  "infra.disk.usage_pct",
-			Value: round2(du.UsedPercent),
+			Value: maxDiskPct,
 			Unit:  "%",
 		})
 	}

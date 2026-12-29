@@ -14,12 +14,15 @@ import { api, AssetDetail } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import {
   computeStats,
+  formatDiskCapacity,
   formatMetricValue,
   formatRelativeHeartbeat,
   getMetricLabel,
   getMetricMeta,
+  isPerMountDiskMetric,
+  parseDiskPartitions,
 } from "../utils/metricsMeta";
-import { StatusBadge } from "./StatusBadge";
+import { MiniBar, StatusBadge } from "./StatusBadge";
 
 interface AssetDrawerProps {
   assetId: number | null;
@@ -38,8 +41,9 @@ const TOOLTIP_STYLE: React.CSSProperties = {
   border: "1px solid #2e2e2e",
   borderRadius: "6px",
   color: "#ffffff",
-  fontSize: "13px",
-  padding: "6px 10px",
+  fontSize: "12px",
+  lineHeight: 1.35,
+  padding: "4px 8px",
 };
 
 function formatShortTime(iso: string): string {
@@ -61,6 +65,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   const [detail, setDetail] = useState<AssetDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [simBusy, setSimBusy] = useState(false);
+  const [hoveredMetric, setHoveredMetric] = useState<string | null>(null);
 
   const load = async () => {
     if (assetId === null) return;
@@ -122,11 +127,13 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   const sqlRunning = detail?.metrics["db.replication.sql_running"]?.value;
   const repLag = detail?.metrics["db.replication.lag_s"]?.value;
   const hasReplication = ioRunning !== undefined || sqlRunning !== undefined;
+  const diskPartitions = detail?.category === "infra" ? parseDiskPartitions(detail.metrics) : [];
 
   const seriesEntries = Object.entries(detail?.series || {}).filter(
     ([name]) =>
       !name.endsWith(".up") &&
       name !== "service.restarts.1h" &&
+      !isPerMountDiskMetric(name) &&
       (!hasReplication ||
         (name !== "db.replication.io_running" && name !== "db.replication.sql_running"))
   );
@@ -237,6 +244,43 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* 磁盘分区明细（区分系统盘与数据盘） */}
+              {diskPartitions.length > 0 && (
+                <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+                  <div className="flex items-center justify-between border-b border-[#ededed] bg-[#fafafa] px-4 py-2.5">
+                    <span className="text-[13px] font-semibold text-[#111111]">
+                      {t("disk.title")}
+                    </span>
+                    <span className="text-xs tabular-nums text-[#6b7280]">
+                      {diskPartitions.length}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[#ededed]">
+                    {diskPartitions.map((part) => (
+                      <div
+                        key={part.mount}
+                        className="flex items-center justify-between gap-4 px-4 py-2.5 text-[13px]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-1.5 py-0.5 text-[11px] font-medium text-[#525252]">
+                            {part.role === "system" ? t("disk.system") : t("disk.data")}
+                          </span>
+                          <span className="truncate font-mono text-[12px] font-medium text-[#111111]">
+                            {part.mount}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-4">
+                          <span className="text-xs tabular-nums text-[#6b7280]">
+                            {formatDiskCapacity(part.usedGb, part.totalGb)}
+                          </span>
+                          <MiniBar value={part.usagePct} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* MySQL 主从复制状态面板（存在主从指标时展示） */}
               {hasReplication && (
@@ -407,7 +451,13 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                           </span>
                         </div>
 
-                        <div className="h-32 w-full">
+                        <div
+                          className="h-32 w-full"
+                          onMouseEnter={() => setHoveredMetric(metricName)}
+                          onMouseLeave={() =>
+                            setHoveredMetric((prev) => (prev === metricName ? null : prev))
+                          }
+                        >
                           <ResponsiveContainer width="100%" height="100%">
                             <AreaChart
                               syncId="asset-drawer-series"
@@ -451,13 +501,20 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                                 />
                               ))}
                               <Tooltip
+                                isAnimationActive={false}
+                                cursor={{ stroke: "#a3a3a3", strokeWidth: 1, strokeDasharray: "3 3" }}
+                                wrapperStyle={
+                                  hoveredMetric === metricName
+                                    ? { zIndex: 20, pointerEvents: "none" }
+                                    : { display: "none" }
+                                }
                                 formatter={(val: number) => [
                                   formatMetricValue(val, unit),
                                   getMetricLabel(metricName, locale),
                                 ]}
                                 contentStyle={TOOLTIP_STYLE}
-                                itemStyle={{ color: "#ffffff" }}
-                                labelStyle={{ color: "#d4d4d4" }}
+                                itemStyle={{ color: "#ffffff", padding: 0 }}
+                                labelStyle={{ color: "#a3a3a3", marginBottom: "2px" }}
                               />
                               <Area
                                 type="monotone"

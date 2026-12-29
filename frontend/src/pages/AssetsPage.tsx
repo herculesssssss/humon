@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ChevronRight, Search } from "lucide-react";
 import { AssetItem } from "../api/client";
 import { MiniBar, StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n/I18nContext";
-import { formatRelativeHeartbeat } from "../utils/metricsMeta";
+import { formatRelativeHeartbeat, parseDiskPartitions } from "../utils/metricsMeta";
 
 interface AssetsPageProps {
   category: "infra" | "db" | "service";
@@ -293,22 +293,46 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                       <td className="whitespace-nowrap px-2.5 py-3">
                         <StatusBadge status={a.status} />
                       </td>
-                      {category === "infra" && (
-                        <>
-                          <td className="px-2.5 py-3">
-                            <MiniBar value={a.metrics["infra.cpu.usage_pct"]?.value} />
-                          </td>
-                          <td className="px-2.5 py-3">
-                            <MiniBar value={a.metrics["infra.mem.usage_pct"]?.value} />
-                          </td>
-                          <td className="px-2.5 py-3">
-                            <MiniBar value={a.metrics["infra.disk.usage_pct"]?.value} />
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["infra.load.1m"]?.value)}
-                          </td>
-                        </>
-                      )}
+                      {category === "infra" && (() => {
+                        const partitions = parseDiskPartitions(a.metrics);
+                        const hottest =
+                          partitions.length > 0
+                            ? partitions.reduce((best, p) => (p.usagePct > best.usagePct ? p : best))
+                            : null;
+                        const diskTitle =
+                          partitions.length > 0
+                            ? partitions
+                                .map(
+                                  (p) =>
+                                    `${p.role === "system" ? t("disk.system") : t("disk.data")} ${
+                                      p.mount
+                                    }: ${p.usagePct.toFixed(1)}%`
+                                )
+                                .join(" · ")
+                            : undefined;
+                        return (
+                          <>
+                            <td className="px-2.5 py-3">
+                              <MiniBar value={a.metrics["infra.cpu.usage_pct"]?.value} />
+                            </td>
+                            <td className="px-2.5 py-3">
+                              <MiniBar value={a.metrics["infra.mem.usage_pct"]?.value} />
+                            </td>
+                            <td className="px-2.5 py-3" title={diskTitle}>
+                              <MiniBar value={a.metrics["infra.disk.usage_pct"]?.value} />
+                              {partitions.length > 1 && hottest && (
+                                <div className="mt-0.5 truncate text-[11px] text-[#6b7280]">
+                                  {hottest.role === "system" ? t("disk.system") : t("disk.data")}{" "}
+                                  {hottest.mount}
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {fmtNum(a.metrics["infra.load.1m"]?.value)}
+                            </td>
+                          </>
+                        );
+                      })()}
                       {category === "db" && (() => {
                         const ioVal = a.metrics["db.replication.io_running"]?.value;
                         const sqlVal = a.metrics["db.replication.sql_running"]?.value;

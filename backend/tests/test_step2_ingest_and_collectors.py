@@ -140,6 +140,37 @@ def test_node_exporter_parser_and_counter_deltas() -> None:
     assert second["infra.net.tx_kbps"] == 40.0
 
 
+def test_node_exporter_multidisk_system_and_data_mounts() -> None:
+    gib = 1024 ** 3
+    sample = f"""
+node_filesystem_size_bytes{{device="/dev/vda1",fstype="ext4",mountpoint="/"}} {100 * gib}
+node_filesystem_avail_bytes{{device="/dev/vda1",fstype="ext4",mountpoint="/"}} {60 * gib}
+node_filesystem_size_bytes{{device="/dev/vda1",fstype="ext4",mountpoint="/var/bind-dup"}} {100 * gib}
+node_filesystem_avail_bytes{{device="/dev/vda1",fstype="ext4",mountpoint="/var/bind-dup"}} {60 * gib}
+node_filesystem_size_bytes{{device="/dev/vdb1",fstype="xfs",mountpoint="/data"}} {500 * gib}
+node_filesystem_avail_bytes{{device="/dev/vdb1",fstype="xfs",mountpoint="/data"}} {60 * gib}
+node_filesystem_size_bytes{{device="/dev/vda2",fstype="ext4",mountpoint="/boot"}} {1 * gib}
+node_filesystem_avail_bytes{{device="/dev/vda2",fstype="ext4",mountpoint="/boot"}} {0}
+node_filesystem_size_bytes{{device="tmpfs",fstype="tmpfs",mountpoint="/run"}} {2 * gib}
+node_filesystem_avail_bytes{{device="tmpfs",fstype="tmpfs",mountpoint="/run"}} {1 * gib}
+"""
+    collector = NodeExporterCollector()
+    metrics = dict((name, val) for name, val, _ in collector.extract_metrics("multi-disk-host", sample))
+
+    assert metrics["infra.disk.usage_pct[/]"] == 40.0
+    assert metrics["infra.disk.used_gb[/]"] == 40.0
+    assert metrics["infra.disk.total_gb[/]"] == 100.0
+    assert metrics["infra.disk.usage_pct[/data]"] == 88.0
+    assert metrics["infra.disk.used_gb[/data]"] == 440.0
+    assert metrics["infra.disk.total_gb[/data]"] == 500.0
+    # 聚合指标取所有真实分区最高值（数据盘 88% > 系统盘 40%）
+    assert metrics["infra.disk.usage_pct"] == 88.0
+    # 虚拟挂载、/boot 及同一块设备的 bind mount 去重
+    assert "infra.disk.usage_pct[/boot]" not in metrics
+    assert "infra.disk.usage_pct[/run]" not in metrics
+    assert "infra.disk.usage_pct[/var/bind-dup]" not in metrics
+
+
 def test_mock_overview_anomaly_injection_and_prune(tmp_path: Path) -> None:
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'mock.db'}",

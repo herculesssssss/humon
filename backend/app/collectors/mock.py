@@ -218,17 +218,27 @@ class MockCollector:
         if spec.category == "infra":
             base_cpu = 42.0 if is_prod else 24.0
             base_mem = 61.0 if is_prod else 44.0
-            base_disk = 54.0 if is_prod else 38.0
+            root_pct = max(15.0, min(88.0, (44.0 if is_prod else 32.0) + (seed_offset % 5) * 2.4))
+            root_total_gb = 100.0 if is_prod else 60.0
+            data_mount = "/data" if spec.asset_type == "host" else "/var/lib/app"
+            data_pct = max(18.0, min(92.0, (62.0 if is_prod else 41.0) + (seed_offset % 4) * 3.5))
+            data_total_gb = 500.0 if is_prod else 200.0
             cpu = max(3.0, min(98.0, base_cpu + wave * 12.0 + jitter * 2.0))
             mem = max(10.0, min(96.0, base_mem + wave * 5.0 + jitter))
-            disk = max(12.0, min(95.0, base_disk + (seed_offset % 5) * 2.5))
+            disk_max = max(root_pct, data_pct)
             load_1m = max(0.1, round((cpu / 100.0) * 4.2 + random.uniform(-0.15, 0.2), 2))
             rx_kbps = max(20.0, 950.0 + wave * 280.0 + random.uniform(-50, 80))
             tx_kbps = max(15.0, 620.0 + wave * 190.0 + random.uniform(-40, 60))
             raw = [
                 ("infra.cpu.usage_pct", cpu, "%"),
                 ("infra.mem.usage_pct", mem, "%"),
-                ("infra.disk.usage_pct", disk, "%"),
+                ("infra.disk.usage_pct", disk_max, "%"),
+                ("infra.disk.usage_pct[/]", root_pct, "%"),
+                ("infra.disk.used_gb[/]", root_total_gb * root_pct / 100.0, "GB"),
+                ("infra.disk.total_gb[/]", root_total_gb, "GB"),
+                (f"infra.disk.usage_pct[{data_mount}]", data_pct, "%"),
+                (f"infra.disk.used_gb[{data_mount}]", data_total_gb * data_pct / 100.0, "GB"),
+                (f"infra.disk.total_gb[{data_mount}]", data_total_gb, "GB"),
                 ("infra.load.1m", load_1m, ""),
                 ("infra.net.rx_kbps", rx_kbps, "kbps"),
                 ("infra.net.tx_kbps", tx_kbps, "kbps"),
