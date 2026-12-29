@@ -1,0 +1,35 @@
+# Private environment & deployment overrides (never commit)
+.env
+.env.*
+!.env.example
+config.yaml
+config.local.yaml
+docker-compose.override.yml
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Go Agent
+agent/bin/
+agent/dist/
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

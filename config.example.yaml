@@ -1,0 +1,92 @@
+# Humon Config-as-Code Example (copy to config.yaml for private deployment; config.yaml is gitignored)
+collector:
+  mode: mock                  # mock | real | hybrid
+  interval_seconds: 15
+  retention_days: 7
+
+alerting:
+  group_window_seconds: 20
+
+environments:
+  - code: prod
+    name: Production
+    region: region-a
+    sort_order: 1
+  - code: staging
+    name: Staging
+    region: region-a
+    sort_order: 2
+  - code: dev
+    name: Development
+    region: region-b
+    sort_order: 3
+
+# Example Pull targets (optional; humon-agent Push nodes auto-register without editing this file)
+assets: []
+#  - asset_key: node-app-01
+#    env: prod
+#    category: infra
+#    asset_type: host
+#    name: app-01
+#    collector_type: node_exporter
+#    target: http://10.0.0.11:9100/metrics
+#    labels:
+#      role: app
+#      zone: az-a
+#      os: linux
+
+# Example declarative alert rules using Label Selectors
+alert_rules:
+  - name: High CPU Usage (Prod)
+    severity: critical
+    selector:
+      env: prod
+      category: infra
+    metric_name: infra.cpu.usage_pct
+    operator: ">"
+    threshold: 85
+    for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: High Memory Usage (Prod)
+    severity: warning
+    selector:
+      env: prod
+      category: infra
+    metric_name: infra.mem.usage_pct
+    operator: ">"
+    threshold: 85
+    for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: Node Offline
+    severity: critical
+    selector:
+      category: infra
+    metric_name: infra.node.up
+    operator: "=="
+    threshold: 0
+    for_count: 1
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: High HTTP Error Rate (Prod)
+    severity: critical
+    selector:
+      env: prod
+      category: service
+    metric_name: http.error.rate_pct
+    operator: ">"
+    threshold: 5
+    for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: Database Replication Lag
+    severity: warning
+    selector:
+      category: db
+    metric_name: db.replication.lag_s
+    operator: ">"
+    threshold: 5
+    for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true

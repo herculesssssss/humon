@@ -1,0 +1,27 @@
+name: humon
+
+services:
+  humon:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: humon-server
+    restart: unless-stopped
+    ports:
+      - "${HUMON_BIND_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HUMON_DATABASE_URL: sqlite:////app/data/humon.db
+      HUMON_CONFIG_PATH: /app/config.yaml
+      HUMON_COLLECTOR_MODE: ${HUMON_COLLECTOR_MODE:-mock}
+    volumes:
+      - ./data:/app/data
+      # Optional: copy config.example.yaml to config.yaml and uncomment the line below
+      # - ./config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

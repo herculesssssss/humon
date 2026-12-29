@@ -1,0 +1,106 @@
+package config
+
+import (
+	"errors"
+	"flag"
+	"os"
+	"strings"
+	"time"
+)
+
+// Config 保存 humon-agent 运行参数（环境变量优先作为默认值，命令行参数可覆盖）。
+type Config struct {
+	ServerURL string
+	Token     string
+	Env       string
+	AssetKey  string
+	Name      string
+	Target    string
+	Labels    map[string]string
+	Interval  time.Duration
+	DiskPath  string
+	Once      bool
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// ParseLabels 将 "role=api,zone=az-a" 解析为键值对。
+func ParseLabels(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, pair := range strings.Split(raw, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" || !strings.Contains(pair, "=") {
+			continue
+		}
+		parts := strings.SplitN(pair, "=", 2)
+		k := strings.TrimSpace(parts[0])
+		v := strings.TrimSpace(parts[1])
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Load 从环境变量和命令行参数加载配置。
+func Load(args []string) (Config, error) {
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "unknown-host"
+	}
+
+	defaultInterval := 15 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("HUMON_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 5*time.Second {
+			defaultInterval = d
+		}
+	}
+
+	fs := flag.NewFlagSet("humon-agent", flag.ContinueOnError)
+	serverURL := fs.String("server", envOrDefault("HUMON_SERVER", ""), "Humon server base URL (e.g. http://10.0.0.10:8000)")
+	token := fs.String("token", envOrDefault("HUMON_TOKEN", ""), "Shared agent bearer token")
+	env := fs.String("env", envOrDefault("HUMON_ENV", "prod"), "Environment code")
+	assetKey := fs.String("asset-key", envOrDefault("HUMON_ASSET_KEY", hostname), "Unique asset key")
+	name := fs.String("name", envOrDefault("HUMON_NAME", hostname), "Display name")
+	target := fs.String("target", envOrDefault("HUMON_TARGET", ""), "Node target IP or address (auto-detected if empty)")
+	labelsRaw := fs.String("labels", envOrDefault("HUMON_LABELS", ""), "Comma-separated labels (e.g. role=api,zone=az-a)")
+	interval := fs.Duration("interval", defaultInterval, "Collection interval (minimum 5s)")
+	diskPath := fs.String("disk-path", envOrDefault("HUMON_DISK_PATH", "/"), "Primary filesystem mount path")
+	once := fs.Bool("once", false, "Collect and push once then exit")
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+
+	cfg := Config{
+		ServerURL: strings.TrimRight(strings.TrimSpace(*serverURL), "/"),
+		Token:     strings.TrimSpace(*token),
+		Env:       strings.TrimSpace(*env),
+		AssetKey:  strings.TrimSpace(*assetKey),
+		Name:      strings.TrimSpace(*name),
+		Target:    strings.TrimSpace(*target),
+		Labels:    ParseLabels(*labelsRaw),
+		Interval:  *interval,
+		DiskPath:  strings.TrimSpace(*diskPath),
+		Once:      *once,
+	}
+
+	if cfg.ServerURL == "" {
+		return Config{}, errors.New("HUMON_SERVER or --server is required")
+	}
+	if cfg.Token == "" {
+		return Config{}, errors.New("HUMON_TOKEN or --token is required")
+	}
+	if cfg.Interval < 5*time.Second {
+		cfg.Interval = 5 * time.Second
+	}
+	if cfg.DiskPath == "" {
+		cfg.DiskPath = "/"
+	}
+	return cfg, nil
+}
