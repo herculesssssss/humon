@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { X, Zap, RotateCcw } from "lucide-react";
+import { RotateCcw, Terminal, X, Zap } from "lucide-react";
 import {
   Area,
   AreaChart,
   CartesianGrid,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -11,17 +12,35 @@ import {
 } from "recharts";
 import { api, AssetDetail } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
+import {
+  computeStats,
+  formatMetricValue,
+  formatRelativeHeartbeat,
+  getMetricLabel,
+  getMetricMeta,
+} from "../utils/metricsMeta";
 import { StatusBadge } from "./StatusBadge";
 
 interface AssetDrawerProps {
   assetId: number | null;
   timeRange: string;
   collectorMode: string;
+  activeLabel?: string;
+  onToggleLabel?: (label: string) => void;
   onClose: () => void;
   onMutated?: () => void;
 }
 
-const CHART_COLORS = ["#38BDF8", "#22C55E", "#F59E0B", "#A78BFA"];
+const CHART_COLORS = ["#111111", "#16a34a", "#644fc1", "#d97706"];
+
+const TOOLTIP_STYLE: React.CSSProperties = {
+  backgroundColor: "#1c1c1c",
+  border: "1px solid #2e2e2e",
+  borderRadius: "6px",
+  color: "#ffffff",
+  fontSize: "13px",
+  padding: "6px 10px",
+};
 
 function formatShortTime(iso: string): string {
   const d = new Date(iso);
@@ -33,10 +52,12 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   assetId,
   timeRange,
   collectorMode,
+  activeLabel = "",
+  onToggleLabel,
   onClose,
   onMutated,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [detail, setDetail] = useState<AssetDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [simBusy, setSimBusy] = useState(false);
@@ -60,6 +81,15 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetId, timeRange]);
+
+  useEffect(() => {
+    if (assetId === null) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [assetId, onClose]);
 
   if (assetId === null) return null;
 
@@ -92,158 +122,295 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
     ([name]) => !name.endsWith(".up") && name !== "service.restarts.1h"
   );
 
+  const heartbeat = detail
+    ? formatRelativeHeartbeat(detail.last_seen_at, locale, detail.heartbeat_timeout_seconds)
+    : null;
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#232C3D] bg-[#0B0E14] shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#232C3D] bg-[#121721] px-5 py-3.5">
-          <div className="flex items-center gap-3 min-w-0">
-            <h2 className="truncate text-base font-semibold text-[#E6EDF3]">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[#111111]/25 backdrop-blur-[1px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#dfdfdf] bg-white shadow-level-3">
+        {/* 顶部标题栏 */}
+        <div className="flex items-center justify-between border-b border-[#ededed] bg-white px-6 py-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h2 className="truncate text-[17px] font-semibold tracking-[-0.01em] text-[#111111]">
               {detail?.name ?? "..."}
             </h2>
             {detail && <StatusBadge status={detail.status} />}
             {detail && (
-              <span className="rounded border border-[#232C3D] bg-[#181F2C] px-1.5 py-0.5 font-mono text-xs text-[#8B949E]">
+              <span className="rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs font-medium text-[#525252]">
                 {detail.env}
+              </span>
+            )}
+            {detail && detail.active_alerts > 0 && (
+              <span className="rounded-full border border-[#fecaca] bg-[#fef2f2] px-2 py-0.5 text-xs font-medium tabular-nums text-[#b91c1c]">
+                {detail.active_alerts} {t("assets.alertsBadge")}
               </span>
             )}
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded p-1 text-[#8B949E] hover:bg-[#181F2C] hover:text-[#E6EDF3]"
+            className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#111111]"
             aria-label={t("drawer.close")}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        {/* 内容区 */}
+        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
           {loading && !detail ? (
-            <div className="py-12 text-center text-sm text-[#8B949E]">{t("drawer.loading")}</div>
+            <div className="py-16 text-center text-sm text-[#525252]">{t("drawer.loading")}</div>
           ) : detail ? (
             <>
-              {/* 元数据卡片 */}
-              <div className="rounded-lg border border-[#232C3D] bg-[#121721] p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="text-xs font-medium text-[#8B949E]">{t("drawer.meta")}</span>
-                  {(collectorMode === "mock" || collectorMode === "hybrid") &&
-                    detail.collector_type === "mock" && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          disabled={simBusy}
-                          onClick={() => handleSimulate(false)}
-                          className="inline-flex items-center gap-1 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 px-2.5 py-1 text-xs font-medium text-[#EF4444] hover:bg-[#EF4444]/20 disabled:opacity-50"
-                        >
-                          <Zap className="h-3.5 w-3.5" />
-                          {t("drawer.simulate")}
-                        </button>
-                        <button
-                          disabled={simBusy}
-                          onClick={() => handleSimulate(true)}
-                          className="inline-flex items-center gap-1 rounded border border-[#232C3D] bg-[#181F2C] px-2.5 py-1 text-xs text-[#E6EDF3] hover:bg-[#232C3D] disabled:opacity-50"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          {t("drawer.restore")}
-                        </button>
-                      </div>
-                    )}
-                </div>
-                <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-                  <div>
-                    <div className="text-[#64748B]">{t("drawer.target")}</div>
-                    <div className="mt-0.5 font-mono text-[#E6EDF3]">{detail.target || "—"}</div>
+              {/* 元数据细线网格 */}
+              <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+                <div className="grid grid-cols-3 divide-x divide-[#ededed] bg-[#fafafa]">
+                  <div className="px-4 py-3">
+                    <div className="text-xs text-[#6b7280]">{t("drawer.target")}</div>
+                    <div className="mt-1 truncate text-[13px] tabular-nums text-[#111111]">
+                      {detail.target || "—"}
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-[#64748B]">{t("drawer.collector")}</div>
-                    <div className="mt-0.5 font-mono text-[#38BDF8]">{detail.collector_type}</div>
+                  <div className="px-4 py-3">
+                    <div className="text-xs text-[#6b7280]">{t("drawer.collector")}</div>
+                    <div className="mt-1 text-[13px] font-medium text-[#111111]">
+                      {detail.collector_type}
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-[#64748B]">{t("drawer.lastSeen")}</div>
-                    <div className="mt-0.5 font-mono tabular-nums text-[#E6EDF3]">
-                      {detail.last_seen_at ? formatShortTime(detail.last_seen_at) : "—"}
+                  <div className="px-4 py-3">
+                    <div className="text-xs text-[#6b7280]">{t("drawer.lastSeen")}</div>
+                    <div
+                      className={`mt-1 text-[13px] font-medium tabular-nums ${
+                        heartbeat?.stale ? "text-[#b91c1c]" : "text-[#111111]"
+                      }`}
+                      title={detail.last_seen_at ? new Date(detail.last_seen_at).toLocaleString() : ""}
+                    >
+                      {heartbeat ? heartbeat.text : "—"}
                     </div>
                   </div>
                 </div>
-                <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#232C3D] pt-3">
-                  <span className="mr-1 text-xs text-[#64748B]">{t("drawer.labels")}:</span>
-                  {Object.entries(detail.labels).map(([k, v]) => (
-                    <span
-                      key={k}
-                      className="rounded border border-[#232C3D] bg-[#0B0E14] px-2 py-0.5 font-mono text-[11px] text-[#8B949E]"
-                    >
-                      {k}={v}
-                    </span>
-                  ))}
+
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#ededed] px-4 py-3">
+                  <span className="mr-1 text-xs font-medium text-[#6b7280]">
+                    {t("drawer.labels")}
+                  </span>
+                  {Object.entries(detail.labels).map(([k, v]) => {
+                    const kv = `${k}=${v}`;
+                    const selected = activeLabel === kv;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => onToggleLabel?.(kv)}
+                        title={
+                          selected ? t("assets.clearLabelFilter") : t("assets.filterByLabel")
+                        }
+                        className={`rounded-[4px] border px-2 py-0.5 text-xs transition-colors ${
+                          selected
+                            ? "border-[#3ecf8e] bg-[#f0fdf4] font-medium text-[#166534]"
+                            : "border-[#e5e5e5] bg-[#fafafa] text-[#262626] hover:border-[#c7c7c7]"
+                        }`}
+                      >
+                        {kv}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* 指标趋势图（Recharts） */}
+              {/* 深色开发模式尖峰注入工具条 */}
+              {(collectorMode === "mock" || collectorMode === "hybrid") &&
+                detail.collector_type === "mock" && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] bg-[#1c1c1c] px-4 py-3 text-white">
+                    <div className="flex items-center gap-2 font-mono text-xs text-[#e5e5e5]">
+                      <Terminal className="h-3.5 w-3.5 text-[#3ecf8e]" />
+                      <span>
+                        {primarySimMetric.name}{" "}
+                        <span className="text-[#3ecf8e]">→ {primarySimMetric.spike}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={simBusy}
+                        onClick={() => handleSimulate(false)}
+                        className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#3ecf8e] px-3 text-xs font-medium text-[#111111] transition-colors hover:bg-[#24b47e] disabled:opacity-50"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        {t("drawer.simulate")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={simBusy}
+                        onClick={() => handleSimulate(true)}
+                        className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[#3a3a3a] bg-[#262626] px-3 text-xs text-white transition-colors hover:border-[#737373] disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {t("drawer.restore")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {/* 指标趋势图（多图十字准线同步 + 可读名称/单位 + Avg/Max + 告警事件标注） */}
               <div className="space-y-3">
-                <h3 className="text-xs font-medium text-[#8B949E]">
-                  {t("drawer.metrics")} ({detail.range})
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[14px] font-semibold text-[#111111]">
+                    {t("drawer.metrics")}
+                  </h3>
+                  <span className="text-xs font-medium text-[#6b7280]">{detail.range}</span>
+                </div>
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {seriesEntries.map(([metricName, pts], idx) => {
                     const color = CHART_COLORS[idx % CHART_COLORS.length];
+                    const meta = getMetricMeta(metricName);
                     const latest = pts[pts.length - 1];
+                    const unit = latest?.unit || meta?.unit || "";
+                    const stats = computeStats(pts.map((p) => p.value));
                     const chartData = pts.map((p) => ({
+                      tsMs: new Date(p.ts).getTime(),
                       time: formatShortTime(p.ts),
                       value: p.value,
                     }));
+
+                    // 将同期关联告警事件映射到最接近的采样点用于垂直标注
+                    const annotations: Array<{ time: string; type: string; key: number }> = [];
+                    if (chartData.length > 0) {
+                      const firstTs = chartData[0].tsMs;
+                      const lastTs = chartData[chartData.length - 1].tsMs;
+                      const matchedEvents = detail.events.filter(
+                        (ev) =>
+                          ev.metric_name === metricName &&
+                          (ev.event_type === "firing" || ev.event_type === "resolved")
+                      );
+                      for (const ev of matchedEvents) {
+                        const evMs = new Date(ev.created_at).getTime();
+                        if (Number.isNaN(evMs) || evMs < firstTs || evMs > lastTs) continue;
+                        let best = chartData[0];
+                        let bestDiff = Math.abs(chartData[0].tsMs - evMs);
+                        for (const pt of chartData) {
+                          const d = Math.abs(pt.tsMs - evMs);
+                          if (d < bestDiff) {
+                            best = pt;
+                            bestDiff = d;
+                          }
+                        }
+                        annotations.push({ time: best.time, type: ev.event_type, key: ev.id });
+                      }
+                    }
+
                     return (
                       <div
                         key={metricName}
-                        className="rounded-lg border border-[#232C3D] bg-[#121721] p-3.5"
+                        className="rounded-[12px] border border-[#dfdfdf] bg-white p-4"
                       >
-                        <div className="mb-2 flex items-baseline justify-between gap-2">
-                          <span className="truncate font-mono text-xs text-[#8B949E]">
-                            {metricName}
-                          </span>
-                          <span className="font-mono text-sm font-semibold tabular-nums text-[#E6EDF3]">
-                            {latest ? `${latest.value}${latest.unit ? ` ${latest.unit}` : ""}` : "—"}
+                        <div className="mb-2 flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-medium text-[#111111]">
+                              {getMetricLabel(metricName, locale)}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-[#6b7280]">
+                              {metricName}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[15px] font-semibold tabular-nums text-[#111111]">
+                            {formatMetricValue(stats.last, unit)}
                           </span>
                         </div>
+
                         <div className="h-32 w-full">
                           <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={chartData} margin={{ top: 4, right: 4, left: -24, bottom: 0 }}>
+                            <AreaChart
+                              syncId="asset-drawer-series"
+                              data={chartData}
+                              margin={{ top: 4, right: 4, left: -16, bottom: 0 }}
+                            >
                               <defs>
-                                <linearGradient id={`grad-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="5%" stopColor={color} stopOpacity={0.28} />
+                                <linearGradient id={`drawer-grad-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="5%" stopColor={color} stopOpacity={0.14} />
                                   <stop offset="95%" stopColor={color} stopOpacity={0} />
                                 </linearGradient>
                               </defs>
-                              <CartesianGrid stroke="#1E2636" strokeDasharray="3 3" vertical={false} />
+                              <CartesianGrid stroke="#efefef" strokeDasharray="2 2" vertical={false} />
                               <XAxis
                                 dataKey="time"
-                                tick={{ fill: "#64748B", fontSize: 10 }}
+                                tick={{ fill: "#525252", fontSize: 11 }}
                                 tickLine={false}
-                                axisLine={false}
+                                axisLine={{ stroke: "#e5e5e5" }}
                                 minTickGap={24}
                               />
                               <YAxis
-                                tick={{ fill: "#64748B", fontSize: 10 }}
+                                tickFormatter={(v) => (unit === "%" ? `${v}%` : `${v}`)}
+                                tick={{ fill: "#525252", fontSize: 11 }}
                                 tickLine={false}
                                 axisLine={false}
                               />
+                              {meta?.threshold !== undefined && (
+                                <ReferenceLine
+                                  y={meta.threshold}
+                                  stroke="#fca5a5"
+                                  strokeDasharray="3 3"
+                                />
+                              )}
+                              {annotations.map((ann) => (
+                                <ReferenceLine
+                                  key={ann.key}
+                                  x={ann.time}
+                                  stroke={ann.type === "firing" ? "#ef4444" : "#22c55e"}
+                                  strokeDasharray="2 2"
+                                  strokeWidth={1.25}
+                                />
+                              ))}
                               <Tooltip
-                                contentStyle={{
-                                  backgroundColor: "#0B0E14",
-                                  border: "1px solid #232C3D",
-                                  borderRadius: "6px",
-                                  fontSize: "12px",
-                                }}
+                                formatter={(val: number) => [
+                                  formatMetricValue(val, unit),
+                                  getMetricLabel(metricName, locale),
+                                ]}
+                                contentStyle={TOOLTIP_STYLE}
+                                itemStyle={{ color: "#ffffff" }}
+                                labelStyle={{ color: "#d4d4d4" }}
                               />
                               <Area
                                 type="monotone"
                                 dataKey="value"
                                 stroke={color}
                                 strokeWidth={1.75}
-                                fill={`url(#grad-${idx})`}
+                                fill={`url(#drawer-grad-${idx})`}
                                 isAnimationActive={false}
                               />
                             </AreaChart>
                           </ResponsiveContainer>
+                        </div>
+
+                        {/* Grafana 风格紧凑统计条 */}
+                        <div className="mt-2 flex items-center justify-between border-t border-[#ededed] pt-2 text-[11px] tabular-nums text-[#6b7280]">
+                          <div className="flex items-center gap-3">
+                            <span>
+                              {t("chart.avg")}{" "}
+                              <strong className="font-medium text-[#262626]">
+                                {formatMetricValue(stats.avg, unit)}
+                              </strong>
+                            </span>
+                            <span>
+                              {t("chart.max")}{" "}
+                              <strong className="font-medium text-[#262626]">
+                                {formatMetricValue(stats.max, unit)}
+                              </strong>
+                            </span>
+                          </div>
+                          {annotations.length > 0 && (
+                            <span className="inline-flex items-center gap-1 text-[#b91c1c]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#ef4444]" />
+                              {annotations.length}
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -251,21 +418,28 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                 </div>
               </div>
 
-              {/* 同期告警事件 */}
-              <div className="rounded-lg border border-[#232C3D] bg-[#121721] p-4">
-                <h3 className="mb-3 text-xs font-medium text-[#8B949E]">{t("drawer.events")}</h3>
+              {/* 近期关联告警 */}
+              <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+                <div className="border-b border-[#ededed] bg-[#fafafa] px-4 py-3 text-[13px] font-semibold text-[#111111]">
+                  {t("drawer.events")}
+                </div>
                 {detail.events.length === 0 ? (
-                  <p className="text-xs text-[#64748B]">{t("drawer.noEvents")}</p>
+                  <p className="px-4 py-6 text-center text-[13px] text-[#6b7280]">
+                    {t("drawer.noEvents")}
+                  </p>
                 ) : (
-                  <div className="divide-y divide-[#232C3D]">
+                  <div className="divide-y divide-[#ededed]">
                     {detail.events.map((ev) => (
-                      <div key={ev.id} className="flex items-center justify-between gap-3 py-2 text-xs">
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        key={ev.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
                           <StatusBadge status={ev.event_type} />
-                          <span className="truncate text-[#E6EDF3]">{ev.rule_name}</span>
-                          <span className="truncate font-mono text-[#8B949E]">{ev.message}</span>
+                          <span className="truncate font-medium text-[#111111]">{ev.rule_name}</span>
+                          <span className="truncate text-xs text-[#525252]">{ev.message}</span>
                         </div>
-                        <span className="shrink-0 font-mono tabular-nums text-[#64748B]">
+                        <span className="shrink-0 text-xs tabular-nums text-[#6b7280]">
                           {formatShortTime(ev.created_at)}
                         </span>
                       </div>

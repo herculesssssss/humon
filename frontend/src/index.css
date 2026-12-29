@@ -7,12 +7,20 @@
   body,
   #root {
     height: 100%;
-    background-color: #0b0e14;
-    color: #e6edf3;
+    background-color: #ffffff;
+    color: #111111;
+    font-size: 14px;
+    line-height: 1.5;
+    text-rendering: optimizeLegibility;
   }
 
   * {
-    border-color: #232c3d;
+    border-color: #ededed;
+  }
+
+  :focus-visible {
+    outline: 2px solid #3ecf8e;
+    outline-offset: 1px;
   }
 }
 
@@ -20,21 +28,31 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 克制的深色滚动条 */
+/* 细腻浅色滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0e14;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232c3d;
-  border-radius: 3px;
+  background: #d4d4d4;
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #a3a3a3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

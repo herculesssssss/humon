@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   Bell,
+  Clock,
   Database,
   Globe,
+  Layers,
   LogOut,
   RefreshCw,
+  Search,
   Server,
+  Tag,
+  Terminal,
 } from "lucide-react";
 import {
   api,
@@ -18,8 +24,11 @@ import {
   setStoredToken,
   UserInfo,
 } from "./api/client";
+import { AgentGuideModal } from "./components/AgentGuideModal";
 import { AssetDrawer } from "./components/AssetDrawer";
+import { CommandPalette } from "./components/CommandPalette";
 import { HumonLogo } from "./components/Logo";
+import { Select } from "./components/Select";
 import { useI18n } from "./i18n/I18nContext";
 import { AlertsPage } from "./pages/AlertsPage";
 import { AssetsPage } from "./pages/AssetsPage";
@@ -28,16 +37,40 @@ import { OverviewPage } from "./pages/OverviewPage";
 
 type NavTab = "overview" | "infra" | "db" | "service" | "alerts";
 
+const VALID_TABS: ReadonlySet<string> = new Set(["overview", "infra", "db", "service", "alerts"]);
+const VALID_RANGES: ReadonlySet<string> = new Set(["15m", "1h", "6h", "24h", "7d"]);
+
+function readUrlState(): {
+  tab: NavTab;
+  env: string;
+  label: string;
+  range: string;
+  assetId: number | null;
+} {
+  const qs = new URLSearchParams(window.location.search);
+  const rawTab = qs.get("tab") || "overview";
+  const tab = (VALID_TABS.has(rawTab) ? rawTab : "overview") as NavTab;
+  const env = qs.get("env") || "all";
+  const label = qs.get("label") || "";
+  const rawRange = qs.get("range") || "1h";
+  const range = VALID_RANGES.has(rawRange) ? rawRange : "1h";
+  const rawAsset = qs.get("asset");
+  const parsedAsset = rawAsset ? Number(rawAsset) : NaN;
+  const assetId = Number.isInteger(parsedAsset) && parsedAsset > 0 ? parsedAsset : null;
+  return { tab, env, label, range, assetId };
+}
+
 export const App: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
   const [user, setUser] = useState<UserInfo | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [collectorMode, setCollectorMode] = useState("mock");
 
-  const [tab, setTab] = useState<NavTab>("overview");
-  const [env, setEnv] = useState("all");
-  const [labelFilter, setLabelFilter] = useState("");
-  const [timeRange, setTimeRange] = useState("1h");
+  const initialUrl = readUrlState();
+  const [tab, setTab] = useState<NavTab>(initialUrl.tab);
+  const [env, setEnv] = useState(initialUrl.env);
+  const [labelFilter, setLabelFilter] = useState(initialUrl.label);
+  const [timeRange, setTimeRange] = useState(initialUrl.range);
   const [refreshSec, setRefreshSec] = useState<number>(15);
 
   const [environments, setEnvironments] = useState<EnvironmentItem[]>([]);
@@ -45,8 +78,68 @@ export const App: React.FC = () => {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [activeAlertCount, setActiveAlertCount] = useState(0);
-  const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
+  const [selectedAssetId, setSelectedAssetId] = useState<number | null>(initialUrl.assetId);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [agentGuideOpen, setAgentGuideOpen] = useState(false);
+
+  // 将核心筛选与下钻状态同步至 URL Query（默认值省略，保持链接简洁）
+  useEffect(() => {
+    const qs = new URLSearchParams();
+    if (tab !== "overview") qs.set("tab", tab);
+    if (env && env !== "all") qs.set("env", env);
+    if (labelFilter) qs.set("label", labelFilter);
+    if (timeRange !== "1h") qs.set("range", timeRange);
+    if (selectedAssetId !== null) qs.set("asset", String(selectedAssetId));
+
+    const search = qs.toString();
+    const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [tab, env, labelFilter, timeRange, selectedAssetId]);
+
+  useEffect(() => {
+    const handlePop = () => {
+      const s = readUrlState();
+      setTab(s.tab);
+      setEnv(s.env);
+      setLabelFilter(s.label);
+      setTimeRange(s.range);
+      setSelectedAssetId(s.assetId);
+    };
+    window.addEventListener("popstate", handlePop);
+    return () => window.removeEventListener("popstate", handlePop);
+  }, []);
+
+  // 全局快捷键：⌘K / Ctrl+K 或非输入态下的 `/` 唤起快搜面板
+  useEffect(() => {
+    if (!user) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        const isEditable =
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          (e.target as HTMLElement | null)?.isContentEditable;
+        if (!isEditable) {
+          e.preventDefault();
+          setCmdOpen(true);
+        }
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [user]);
 
   useEffect(() => {
     onUnauthorized(() => setUser(null));
@@ -85,10 +178,14 @@ export const App: React.FC = () => {
         const list = await api.assets({ env, category: tab, label: labelFilter });
         setAssets(list);
       }
+      setLastUpdatedAt(new Date());
+      setFetchError(null);
+    } catch (err) {
+      setFetchError((err as Error).message || t("topbar.fetchError"));
     } finally {
       setRefreshing(false);
     }
-  }, [user, env, timeRange, labelFilter, tab]);
+  }, [user, env, timeRange, labelFilter, tab, t]);
 
   useEffect(() => {
     refreshData();
@@ -102,162 +199,290 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [user, refreshSec, refreshData]);
 
+  const handleToggleLabel = useCallback((kv: string) => {
+    setLabelFilter((prev) => (prev === kv ? "" : kv));
+  }, []);
+
   const handleLogout = () => {
     setStoredToken(null);
     setUser(null);
   };
 
   if (!authReady) {
-    return <div className="min-h-screen bg-[#0B0E14]" />;
+    return <div className="min-h-screen bg-white" />;
   }
 
   if (!user) {
     return <LoginPage onSuccess={(u) => setUser(u)} />;
   }
 
-  const labelOptions: string[] = [];
-  Object.entries(labelsMap).forEach(([k, vals]) => {
-    vals.forEach((v) => labelOptions.push(`${k}=${v}`));
-  });
+  const envOptions = [
+    { value: "all", label: t("topbar.env.all") },
+    ...environments.map((e) => ({
+      value: e.code,
+      label: e.name,
+      hint: e.code,
+    })),
+  ];
 
-  const navItems: Array<{ key: NavTab; label: string; icon: React.ReactNode }> = [
+  const labelOptions = [
+    { value: "", label: t("topbar.label.all") },
+    ...Object.entries(labelsMap).flatMap(([k, vals]) =>
+      vals.map((v) => ({ value: `${k}=${v}`, label: `${k}=${v}` }))
+    ),
+  ];
+
+  const refreshOptions = [
+    { value: "0", label: t("topbar.refresh.off") },
+    { value: "15", label: "15s" },
+    { value: "30", label: "30s" },
+    { value: "60", label: "1m" },
+  ];
+
+  const primaryNav: Array<{ key: NavTab; label: string; icon: React.ReactNode }> = [
     { key: "overview", label: t("nav.overview"), icon: <Activity className="h-4 w-4" /> },
-    { key: "infra", label: t("nav.infra"), icon: <Server className="h-4 w-4" /> },
-    { key: "db", label: t("nav.db"), icon: <Database className="h-4 w-4" /> },
-    { key: "service", label: t("nav.service"), icon: <Globe className="h-4 w-4" /> },
+  ];
+
+  const assetNav: Array<{ key: NavTab; label: string; icon: React.ReactNode; count?: number }> = [
+    {
+      key: "infra",
+      label: t("nav.infra"),
+      icon: <Server className="h-4 w-4" />,
+      count: overview?.categories.infra.total,
+    },
+    {
+      key: "db",
+      label: t("nav.db"),
+      icon: <Database className="h-4 w-4" />,
+      count: overview?.categories.db.total,
+    },
+    {
+      key: "service",
+      label: t("nav.service"),
+      icon: <Globe className="h-4 w-4" />,
+      count: overview?.categories.service.total,
+    },
+  ];
+
+  const alertNav: Array<{ key: NavTab; label: string; icon: React.ReactNode }> = [
     { key: "alerts", label: t("nav.alerts"), icon: <Bell className="h-4 w-4" /> },
   ];
 
+  const renderNavItem = (item: {
+    key: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+  }) => {
+    const active = tab === item.key;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        onClick={() => setTab(item.key)}
+        className={`group relative flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-[14px] transition-colors ${
+          active
+            ? "border border-[#dfdfdf] bg-white font-medium text-[#111111] shadow-level-1"
+            : "border border-transparent text-[#525252] hover:bg-[#efefef]/80 hover:text-[#111111]"
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2.5">
+          <span className={active ? "text-[#16a34a]" : "text-[#6b7280] group-hover:text-[#111111]"}>
+            {item.icon}
+          </span>
+          <span className="truncate">{item.label}</span>
+        </span>
+        {item.key === "alerts" && activeAlertCount > 0 ? (
+          <span className="rounded-full bg-[#fef2f2] px-2 py-0.5 text-xs font-medium tabular-nums text-[#b91c1c] ring-1 ring-[#fecaca]">
+            {activeAlertCount}
+          </span>
+        ) : item.count !== undefined ? (
+          <span className="text-xs font-medium tabular-nums text-[#6b7280]">{item.count}</span>
+        ) : null}
+      </button>
+    );
+  };
+
+  const updatedTimeStr = lastUpdatedAt
+    ? lastUpdatedAt.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : "";
+
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0B0E14] text-[#E6EDF3]">
-      {/* 左侧固定导航 */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-[#232C3D] bg-[#121721]">
-        <div className="flex h-14 items-center gap-2.5 border-b border-[#232C3D] px-4">
-          <HumonLogo size={28} />
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-[#E6EDF3]">Humon</div>
-            <div className="font-mono text-[10px] text-[#64748B]">{collectorMode}</div>
+    <div className="flex h-screen overflow-hidden bg-white text-[#111111]">
+      {/* 左侧导航栏 */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-[#ededed] bg-[#fafafa]">
+        <div className="flex h-14 items-center justify-between border-b border-[#ededed] px-4">
+          <div className="flex items-center gap-2.5">
+            <HumonLogo size={26} />
+            <span className="text-[16px] font-semibold tracking-[-0.02em] text-[#111111]">
+              Humon
+            </span>
           </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#dfdfdf] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#525252]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+            {collectorMode}
+          </span>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2.5">
-          {navItems.map((item) => {
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key}
-                onClick={() => setTab(item.key)}
-                className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-[#181F2C] text-[#38BDF8] ring-1 ring-[#38BDF8]/30"
-                    : "text-[#8B949E] hover:bg-[#181F2C]/60 hover:text-[#E6EDF3]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  {item.icon}
-                  {item.label}
-                </span>
-                {item.key === "alerts" && activeAlertCount > 0 && (
-                  <span className="rounded bg-[#EF4444]/20 px-1.5 py-0.5 font-mono text-[10px] text-[#EF4444]">
-                    {activeAlertCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* 侧边栏快捷搜索触发器 */}
+        <div className="px-3 pt-3">
+          <button
+            type="button"
+            onClick={() => setCmdOpen(true)}
+            className="flex h-8 w-full items-center justify-between gap-2 rounded-[6px] border border-[#dfdfdf] bg-white px-2.5 text-xs text-[#6b7280] transition-colors hover:border-[#c7c7c7] hover:text-[#111111]"
+          >
+            <span className="flex min-w-0 items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("topbar.quickSearch")}</span>
+            </span>
+            <kbd className="shrink-0 rounded border border-[#e5e5e5] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-[#525252]">
+              ⌘K
+            </kbd>
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+          <div className="space-y-0.5">{primaryNav.map(renderNavItem)}</div>
+
+          <div className="space-y-1.5">
+            <div className="px-3 text-xs font-medium text-[#6b7280]">
+              {locale === "zh" ? "监控对象" : "Resources"}
+            </div>
+            <div className="space-y-0.5">{assetNav.map(renderNavItem)}</div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="px-3 text-xs font-medium text-[#6b7280]">
+              {locale === "zh" ? "响应与通知" : "Incident & Rules"}
+            </div>
+            <div className="space-y-0.5">{alertNav.map(renderNavItem)}</div>
+          </div>
         </nav>
 
-        <div className="flex items-center justify-between border-t border-[#232C3D] px-4 py-3 text-xs text-[#8B949E]">
-          <span className="truncate font-mono">{user.username}</span>
+        {/* Agent 接入指引入口 */}
+        <div className="border-t border-[#ededed] px-3 py-2.5">
           <button
+            type="button"
+            onClick={() => setAgentGuideOpen(true)}
+            className="flex w-full items-center gap-2 rounded-[6px] border border-[#dfdfdf] bg-white px-3 py-1.5 text-xs font-medium text-[#262626] transition-colors hover:border-[#111111] hover:text-[#111111]"
+          >
+            <Terminal className="h-3.5 w-3.5 text-[#16a34a]" />
+            <span>{t("topbar.connectAgent")}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between border-t border-[#ededed] px-3.5 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#111111] text-xs font-semibold text-white">
+              {user.username.slice(0, 1).toUpperCase()}
+            </div>
+            <span className="truncate text-[13px] font-medium text-[#111111]">
+              {user.display_name || user.username}
+            </span>
+          </div>
+          <button
+            type="button"
             onClick={handleLogout}
             title={t("topbar.logout")}
-            className="rounded p-1 hover:bg-[#181F2C] hover:text-[#E6EDF3]"
+            className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
       </aside>
 
       {/* 右侧主区域 */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* 全局顶栏 */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#232C3D] bg-[#121721] px-5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              aria-label="environment"
+      <div className="flex min-w-0 flex-1 flex-col bg-white">
+        {/* 顶栏 */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#ededed] bg-white px-6">
+          <div className="flex min-w-0 items-center gap-2">
+            <Select
+              ariaLabel="environment"
               value={env}
-              onChange={(e) => {
-                setEnv(e.target.value);
+              onChange={(val) => {
+                setEnv(val);
                 setLabelFilter("");
               }}
-              className="rounded border border-[#232C3D] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-[#E6EDF3] outline-none focus:border-[#38BDF8]"
-            >
-              <option value="all">{t("topbar.env.all")}</option>
-              {environments.map((e) => (
-                <option key={e.code} value={e.code}>
-                  {e.name} ({e.code})
-                </option>
-              ))}
-            </select>
+              options={envOptions}
+              prefix={<Layers className="h-3.5 w-3.5" />}
+              className="w-40"
+            />
 
-            <select
-              aria-label="label-filter"
+            <Select
+              ariaLabel="label-filter"
               value={labelFilter}
-              onChange={(e) => setLabelFilter(e.target.value)}
-              className="rounded border border-[#232C3D] bg-[#0B0E14] px-2.5 py-1.5 font-mono text-xs text-[#E6EDF3] outline-none focus:border-[#38BDF8]"
-            >
-              <option value="">{t("topbar.label.all")}</option>
-              {labelOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+              onChange={setLabelFilter}
+              options={labelOptions}
+              prefix={<Tag className="h-3.5 w-3.5" />}
+              className="w-44"
+            />
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 时间窗口 */}
-            <div className="hidden items-center rounded border border-[#232C3D] bg-[#0B0E14] p-0.5 sm:flex">
-              {["15m", "1h", "6h", "24h", "7d"].map((r) => (
-                <button
-                  key={r}
-                  onClick={() => setTimeRange(r)}
-                  className={`rounded px-2 py-1 font-mono text-[11px] ${
-                    timeRange === r
-                      ? "bg-[#181F2C] text-[#38BDF8]"
-                      : "text-[#8B949E] hover:text-[#E6EDF3]"
+            {updatedTimeStr && (
+              <span
+                className="hidden items-center gap-1.5 pr-1 text-xs tabular-nums text-[#6b7280] xl:inline-flex"
+                title={`${t("topbar.updatedAt")} ${updatedTimeStr}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    fetchError ? "bg-[#ef4444]" : "bg-[#22c55e]"
                   }`}
-                >
-                  {r}
-                </button>
-              ))}
+                />
+                <span>{updatedTimeStr}</span>
+              </span>
+            )}
+
+            {/* 时间窗口分段器 */}
+            <div className="hidden items-center rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] p-0.5 sm:flex">
+              {["15m", "1h", "6h", "24h", "7d"].map((r) => {
+                const active = timeRange === r;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setTimeRange(r)}
+                    className={`rounded-[4px] px-2.5 py-1 text-xs font-medium tabular-nums transition-colors ${
+                      active
+                        ? "bg-white text-[#111111] shadow-level-1 ring-1 ring-[#dfdfdf]"
+                        : "text-[#525252] hover:text-[#111111]"
+                    }`}
+                  >
+                    {r}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* 自动刷新 */}
-            <select
-              aria-label="refresh-interval"
-              value={refreshSec}
-              onChange={(e) => setRefreshSec(Number(e.target.value))}
-              className="rounded border border-[#232C3D] bg-[#0B0E14] px-2 py-1.5 font-mono text-xs text-[#8B949E] outline-none focus:border-[#38BDF8]"
-            >
-              <option value={0}>{t("topbar.refresh.off")}</option>
-              <option value={15}>15s</option>
-              <option value={30}>30s</option>
-              <option value={60}>1m</option>
-            </select>
+            <Select
+              ariaLabel="refresh-interval"
+              value={String(refreshSec)}
+              onChange={(val) => setRefreshSec(Number(val))}
+              options={refreshOptions}
+              prefix={<Clock className="h-3.5 w-3.5" />}
+              align="right"
+              className="w-28"
+            />
 
             <button
+              type="button"
               onClick={refreshData}
               title={t("topbar.refresh.now")}
-              className="rounded border border-[#232C3D] bg-[#0B0E14] p-1.5 text-[#8B949E] hover:border-[#38BDF8] hover:text-[#E6EDF3]"
+              className="flex h-8 w-8 items-center justify-center rounded-[6px] border border-[#dfdfdf] bg-white text-[#525252] transition-colors hover:border-[#c7c7c7] hover:text-[#111111]"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-[#38BDF8]" : ""}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-[#16a34a]" : ""}`}
+              />
             </button>
 
             <button
+              type="button"
               onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
-              className="rounded border border-[#232C3D] bg-[#0B0E14] px-2.5 py-1.5 font-mono text-xs text-[#8B949E] hover:border-[#38BDF8] hover:text-[#E6EDF3]"
+              className="h-8 rounded-[6px] border border-[#dfdfdf] bg-white px-2.5 text-xs font-medium text-[#525252] transition-colors hover:border-[#c7c7c7] hover:text-[#111111]"
             >
               {locale === "zh" ? "EN" : "中"}
             </button>
@@ -265,33 +490,77 @@ export const App: React.FC = () => {
         </header>
 
         {/* 主内容区 */}
-        <main className="flex-1 overflow-y-auto p-5">
-          {tab === "overview" && (
-            <OverviewPage
-              data={overview}
-              onSelectAsset={(id) => setSelectedAssetId(id)}
-              onNavigate={(next) => setTab(next)}
-            />
-          )}
-          {(tab === "infra" || tab === "db" || tab === "service") && (
-            <AssetsPage
-              category={tab}
-              assets={assets}
-              onSelectAsset={(id) => setSelectedAssetId(id)}
-            />
-          )}
-          {tab === "alerts" && <AlertsPage env={env} onRefreshBadge={refreshData} />}
+        <main className="flex-1 overflow-y-auto bg-white">
+          <div className="mx-auto max-w-[1400px] px-6 py-6">
+            {fetchError && (
+              <div className="mb-5 flex items-center justify-between gap-3 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-[13px] text-[#b91c1c]">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {t("topbar.fetchError")} ({fetchError})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={refreshData}
+                  className="shrink-0 rounded-[6px] border border-[#fecaca] bg-white px-2.5 py-1 text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2]"
+                >
+                  {t("topbar.retry")}
+                </button>
+              </div>
+            )}
+
+            {tab === "overview" && (
+              <OverviewPage
+                data={overview}
+                timeRange={timeRange}
+                activeLabel={labelFilter}
+                onToggleLabel={handleToggleLabel}
+                onSelectAsset={(id) => setSelectedAssetId(id)}
+                onNavigate={(next) => setTab(next)}
+              />
+            )}
+            {(tab === "infra" || tab === "db" || tab === "service") && (
+              <AssetsPage
+                category={tab}
+                assets={assets}
+                activeLabel={labelFilter}
+                onToggleLabel={handleToggleLabel}
+                onSelectAsset={(id) => setSelectedAssetId(id)}
+              />
+            )}
+            {tab === "alerts" && (
+              <AlertsPage
+                env={env}
+                onRefreshBadge={refreshData}
+                onSelectAsset={(id) => setSelectedAssetId(id)}
+              />
+            )}
+          </div>
         </main>
       </div>
 
-      {/* 下钻抽屉 */}
+      {/* 资产下钻抽屉 */}
       <AssetDrawer
         assetId={selectedAssetId}
         timeRange={timeRange}
         collectorMode={collectorMode}
+        activeLabel={labelFilter}
+        onToggleLabel={handleToggleLabel}
         onClose={() => setSelectedAssetId(null)}
         onMutated={refreshData}
       />
+
+      {/* 全局快搜命令面板 (⌘K / /) */}
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onNavigate={(next) => setTab(next)}
+        onSelectAsset={(id) => setSelectedAssetId(id)}
+      />
+
+      {/* Agent 接入向导弹窗 */}
+      <AgentGuideModal open={agentGuideOpen} onClose={() => setAgentGuideOpen(false)} />
     </div>
   );
 };
