@@ -1,0 +1,29 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Humon Logo">
+  <defs>
+    <linearGradient id="humon-bg" x1="64" y1="2" x2="64" y2="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#242629" />
+      <stop offset="55%" stop-color="#17181a" />
+      <stop offset="100%" stop-color="#0f1012" />
+    </linearGradient>
+    <linearGradient id="humon-rim" x1="64" y1="2" x2="64" y2="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+      <stop offset="40%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    </linearGradient>
+    <linearGradient id="humon-glyph" x1="64" y1="30" x2="64" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#eef0f2" />
+    </linearGradient>
+    <linearGradient id="humon-signal" x1="89" y1="30" x2="89" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#53e8a4" />
+      <stop offset="100%" stop-color="#28bd7b" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#humon-bg)" />
+  <rect x="2.5" y="2.5" width="123" height="123" rx="27.5" stroke="url(#humon-rim)" stroke-width="1" />
+  <path
+    d="M35 30H43A5 5 0 0 1 48 35V56H93A5 5 0 0 1 98 61V93A5 5 0 0 1 93 98H85A5 5 0 0 1 80 93V72H48V93A5 5 0 0 1 43 98H35A5 5 0 0 1 30 93V35A5 5 0 0 1 35 30Z"
+    fill="url(#humon-glyph)"
+  />
+  <rect x="80" y="30" width="18" height="18" rx="5" fill="url(#humon-signal)" />
+</svg>
