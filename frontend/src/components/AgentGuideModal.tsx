@@ -16,6 +16,7 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
   const [labelsText, setLabelsText] = useState("role=api,zone=az-a");
   const [watchProcsText, setWatchProcsText] = useState("");
   const [logSourcesText, setLogSourcesText] = useState("");
+  const [runMode, setRunMode] = useState<"systemd" | "foreground">("systemd");
   const [copiedBlock, setCopiedBlock] = useState<"build" | "run" | null>(null);
 
   useEffect(() => {
@@ -32,17 +33,43 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
   const buildCmd = `cd agent && make build-linux-amd64
 # output: agent/bin/humon-agent-linux-amd64`;
 
-  const runCmd = [
-    `HUMON_SERVER=${serverUrl.trim() || defaultOrigin} \\`,
-    `HUMON_TOKEN=<YOUR_AGENT_TOKEN> \\`,
-    `HUMON_ENV=${envCode.trim() || "prod"} \\`,
-    labelsText.trim() ? `HUMON_LABELS=${labelsText.trim()} \\` : null,
-    watchProcsText.trim() ? `HUMON_WATCH_PROCS=${watchProcsText.trim()} \\` : null,
-    logSourcesText.trim() ? `HUMON_LOG_SOURCES=${logSourcesText.trim()} \\` : null,
-    `./humon-agent-linux-amd64`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const envLines = [
+    `HUMON_SERVER=${serverUrl.trim() || defaultOrigin}`,
+    `HUMON_TOKEN=<YOUR_AGENT_TOKEN>`,
+    `HUMON_ENV=${envCode.trim() || "prod"}`,
+    labelsText.trim() ? `HUMON_LABELS=${labelsText.trim()}` : null,
+    watchProcsText.trim() ? `HUMON_WATCH_PROCS=${watchProcsText.trim()}` : null,
+    logSourcesText.trim() ? `HUMON_LOG_SOURCES=${logSourcesText.trim()}` : null,
+  ].filter(Boolean) as string[];
+
+  const foregroundCmd = [...envLines.map((l) => `${l} \\`), `./humon-agent-linux-amd64`].join("\n");
+
+  const systemdCmd = `sudo install -m 0755 ./humon-agent-linux-amd64 /usr/local/bin/humon-agent
+sudo tee /etc/humon-agent.env >/dev/null <<'EOF'
+${envLines.join("\n")}
+EOF
+sudo chmod 600 /etc/humon-agent.env
+
+sudo tee /etc/systemd/system/humon-agent.service >/dev/null <<'EOF'
+[Unit]
+Description=Humon Lightweight Monitoring Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/humon-agent.env
+ExecStart=/usr/local/bin/humon-agent
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
+
+  const runCmd = runMode === "systemd" ? systemdCmd : foregroundCmd;
 
   const handleCopy = async (kind: "build" | "run", text: string) => {
     try {
@@ -173,7 +200,27 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
 
           {/* Step 2: Run */}
           <div className="space-y-2">
-            <div className="text-xs font-medium text-[#262626]">{t("agentGuide.step2")}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium text-[#262626]">
+                {runMode === "systemd" ? t("agentGuide.step2Systemd") : t("agentGuide.step2")}
+              </div>
+              <div className="flex items-center rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] p-0.5 text-[11px]">
+                {(["systemd", "foreground"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setRunMode(m)}
+                    className={`rounded-[4px] px-2 py-0.5 transition-colors ${
+                      runMode === m
+                        ? "bg-white font-medium text-[#111111] shadow-level-1 ring-1 ring-[#dfdfdf]"
+                        : "text-[#525252] hover:text-[#111111]"
+                    }`}
+                  >
+                    {t(`agentGuide.mode.${m}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="overflow-hidden rounded-[8px] border border-[#dfdfdf] bg-[#1c1c1c] text-white">
               <div className="flex items-center justify-between border-b border-[#2e2e2e] px-3.5 py-2 text-xs text-[#b2b2b2]">
                 <span className="font-mono">bash</span>
@@ -195,7 +242,7 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5]">
+              <pre className="max-h-56 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5]">
                 {runCmd}
               </pre>
             </div>

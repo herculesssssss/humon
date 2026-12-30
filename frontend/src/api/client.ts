@@ -237,6 +237,11 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => request<UserInfo>("/api/auth/me"),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ status: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
   environments: () => request<EnvironmentItem[]>("/api/environments"),
   labels: (env: string) =>
     request<Record<string, string[]>>(`/api/labels?env=${encodeURIComponent(env)}`),
@@ -261,6 +266,8 @@ export const api = {
   },
   assetDetail: (id: number, range: string) =>
     request<AssetDetail>(`/api/assets/${id}?range=${encodeURIComponent(range)}`),
+  deleteAsset: (id: number) =>
+    request<{ status: string; asset_key: string }>(`/api/assets/${id}`, { method: "DELETE" }),
   assetLogs: (
     id: number,
     params: { level?: string; q?: string; range?: string; limit?: number }

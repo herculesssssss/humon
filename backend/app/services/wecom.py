@@ -53,7 +53,7 @@ def format_wecom_markdown(
             f"> **指标**：`{first.metric_name}` 当前值 **{first.value:.2f}** (阈值 `{first.operator} {first.threshold}`)\n"
             f"> **标签**：{labels_str}\n"
             f"> **时间**：{ts_str}\n"
-            f"> [查看 Humon 监控面板]({base}/alerts)"
+            f"> [查看 Humon 监控面板]({base}/?tab=alerts&asset={first.asset_id})"
         )
 
     crit_cnt = sum(1 for i in items if i.severity == "critical")
@@ -69,7 +69,7 @@ def format_wecom_markdown(
         )
     if len(items) > 8:
         lines.append(f"- ... 其余 {len(items) - 8} 条请前往面板查看")
-    lines.append(f"\n> [前往 Humon 告警中心排查]({base}/alerts)")
+    lines.append(f"\n> [前往 Humon 告警中心排查]({base}/?tab=alerts)")
     return "\n".join(lines)
 
 
@@ -93,7 +93,7 @@ def format_plain_markdown(
             f"- **指标**：{first.metric_name} = **{first.value:.2f}** (阈值 `{first.operator} {first.threshold}`)\n"
             f"- **标签**：{labels_str}\n"
             f"- **时间**：{ts_str}\n"
-            f"- [查看 Humon 监控面板]({base}/alerts)"
+            f"- [查看 Humon 监控面板]({base}/?tab=alerts&asset={first.asset_id})"
         )
         return title, body
 
@@ -110,7 +110,7 @@ def format_plain_markdown(
         )
     if len(items) > 8:
         lines.append(f"- ... 其余 {len(items) - 8} 条请前往面板查看")
-    lines.append(f"- [前往 Humon 告警中心]({base}/alerts)")
+    lines.append(f"- [前往 Humon 告警中心]({base}/?tab=alerts)")
     return title, "\n".join(lines)
 
 
@@ -123,7 +123,7 @@ def format_webhook_payload(
         "event_type": first.event_type,
         "env": first.env_code,
         "count": len(items),
-        "panel_url": f"{public_base_url.rstrip('/')}/alerts",
+        "panel_url": f"{public_base_url.rstrip('/')}/?tab=alerts",
         "items": [
             {
                 "event_id": i.event_id,

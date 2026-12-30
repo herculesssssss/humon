@@ -7,6 +7,7 @@ import {
   Clock,
   Database,
   Globe,
+  KeyRound,
   Layers,
   LogOut,
   RefreshCw,
@@ -27,6 +28,7 @@ import {
 } from "./api/client";
 import { AgentGuideModal } from "./components/AgentGuideModal";
 import { AssetDrawer } from "./components/AssetDrawer";
+import { ChangePasswordModal } from "./components/ChangePasswordModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { HumonLogo } from "./components/Logo";
 import { Select } from "./components/Select";
@@ -49,7 +51,8 @@ function readUrlState(): {
   assetId: number | null;
 } {
   const qs = new URLSearchParams(window.location.search);
-  const rawTab = qs.get("tab") || "overview";
+  const pathTab = window.location.pathname.replace(/^\/+/, "");
+  const rawTab = qs.get("tab") || (VALID_TABS.has(pathTab) ? pathTab : "overview");
   const tab = (VALID_TABS.has(rawTab) ? rawTab : "overview") as NavTab;
   const env = qs.get("env") || "all";
   const label = qs.get("label") || "";
@@ -89,6 +92,7 @@ export const App: React.FC = () => {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [agentGuideOpen, setAgentGuideOpen] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
 
   // 将核心筛选与下钻状态同步至 URL Query（默认值省略，保持链接简洁）
   useEffect(() => {
@@ -463,14 +467,24 @@ export const App: React.FC = () => {
               {user.display_name || user.username}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            title={t("topbar.logout")}
-            className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setPwdModalOpen(true)}
+              title={t("topbar.changePassword")}
+              className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={t("topbar.logout")}
+              className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -660,6 +674,14 @@ export const App: React.FC = () => {
 
       {/* Agent 接入向导弹窗 */}
       <AgentGuideModal open={agentGuideOpen} onClose={() => setAgentGuideOpen(false)} />
+      <ChangePasswordModal
+        open={pwdModalOpen}
+        onClose={() => setPwdModalOpen(false)}
+        onUpdated={(msg) => {
+          setReloadMsg({ ok: true, text: msg });
+          window.setTimeout(() => setReloadMsg(null), 3500);
+        }}
+      />
     </div>
   );
 };

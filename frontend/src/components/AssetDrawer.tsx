@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RotateCcw, Terminal, X, Zap } from "lucide-react";
+import { RotateCcw, Terminal, Trash2, X, Zap } from "lucide-react";
 import {
   Area,
   AreaChart,
@@ -70,6 +70,8 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   const [simBusy, setSimBusy] = useState(false);
   const [hoveredMetric, setHoveredMetric] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"metrics" | "logs">("metrics");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
     if (assetId === null) return;
@@ -84,6 +86,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
 
   useEffect(() => {
     setActiveTab("metrics");
+    setConfirmDelete(false);
   }, [assetId]);
 
   useEffect(() => {
@@ -143,6 +146,19 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
     }
   };
 
+  const handleDeleteAsset = async () => {
+    if (!detail) return;
+    setDeleting(true);
+    try {
+      await api.deleteAsset(detail.id);
+      onClose();
+      onMutated?.();
+    } finally {
+      setDeleting(false);
+      setConfirmDelete(false);
+    }
+  };
+
   const diskPartitions = detail?.category === "infra" ? parseDiskPartitions(detail.metrics) : [];
   const watchedProcs = detail?.category === "infra" ? parseWatchedProcesses(detail.metrics) : [];
   const sslExpiryDays = detail?.metrics["http.ssl.expiry_days"]?.value;
@@ -191,14 +207,46 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#111111]"
-            aria-label={t("drawer.close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {detail && detail.collector_type !== "mock" && (
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={handleDeleteAsset}
+                    className="rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-2.5 py-1 text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2] disabled:opacity-50"
+                  >
+                    {t("drawer.confirmDeleteAsset")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-[6px] px-2 py-1 text-xs text-[#6b7280] hover:bg-[#fafafa]"
+                  >
+                    {t("rules.cancel")}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  title={t("drawer.deleteAsset")}
+                  className="rounded-[6px] p-1.5 text-[#6b7280] transition-colors hover:bg-[#fef2f2] hover:text-[#b91c1c]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#111111]"
+              aria-label={t("drawer.close")}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* 应用服务抽屉子视图切换：监控指标 / 服务日志 */}

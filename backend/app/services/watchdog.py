@@ -12,9 +12,13 @@ from app.store.base import MetricRecord, MetricStore
 def check_agent_heartbeats(
     db: Session, store: MetricStore, now: dt.datetime | None = None
 ) -> List[str]:
-    """扫描 Push Agent 节点心跳，超期未上报自动判定离线并写入 infra.node.up = 0。"""
+    """扫描宿主机 Push Agent 节点心跳，超期未上报自动判定离线并写入 infra.node.up = 0。"""
     current = now or utcnow()
-    agents = db.query(Asset).filter(Asset.collector_type == "humon_agent").all()
+    agents = (
+        db.query(Asset)
+        .filter(Asset.collector_type == "humon_agent", Asset.category == "infra")
+        .all()
+    )
     marked_down: List[str] = []
     records: List[MetricRecord] = []
 

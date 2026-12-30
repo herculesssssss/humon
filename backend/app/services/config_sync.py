@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy.orm import Session
 
-from app.models import AlertRule, Asset, Environment, utcnow
+from app.models import AlertRule, Asset, Environment, NotificationChannel, utcnow
 
 
 def sanitize_asset_target(raw_target: str, item: Dict[str, Any]) -> str:
@@ -66,7 +66,7 @@ def ensure_default_environments(db: Session) -> None:
 
 def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str, int]:
     """将 config.yaml 幂等同步到数据库，只增改删 source='config' 的条目。"""
-    stats = {"environments": 0, "assets": 0, "rules": 0}
+    stats = {"environments": 0, "assets": 0, "rules": 0, "channels": 0}
     if not yaml_data:
         ensure_default_environments(db)
         return stats
@@ -157,6 +157,37 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
             if stale.asset_key not in declared_keys:
                 db.delete(stale)
 
+    # 同步声明式通知渠道（按 name 幂等更新，支持 wecom / dingtalk / feishu / webhook）
+    channel_by_name: Dict[str, NotificationChannel] = {
+        c.name: c for c in db.query(NotificationChannel).all()
+    }
+    channels_cfg = yaml_data.get("channels")
+    if isinstance(channels_cfg, list):
+        for item in channels_cfg:
+            if not isinstance(item, dict):
+                continue
+            ch_name = str(item.get("name", "")).strip()
+            webhook = str(item.get("webhook_url", "")).strip()
+            ch_type = str(item.get("type") or item.get("channel_type") or "wecom").strip().lower()
+            if not ch_name or not webhook or ch_type not in ("wecom", "dingtalk", "feishu", "webhook"):
+                continue
+            ch = channel_by_name.get(ch_name)
+            if ch is None:
+                ch = NotificationChannel(
+                    name=ch_name,
+                    channel_type=ch_type,
+                    webhook_url=webhook,
+                    is_enabled=bool(item.get("is_enabled", True)),
+                )
+                db.add(ch)
+                db.flush()
+                channel_by_name[ch_name] = ch
+            else:
+                ch.channel_type = ch_type
+                ch.webhook_url = webhook
+                ch.is_enabled = bool(item.get("is_enabled", ch.is_enabled))
+            stats["channels"] += 1
+
     # 同步声明式告警规则：仅管理 source='config'，保留 UI 创建的规则
     rules_cfg = yaml_data.get("alert_rules")
     if isinstance(rules_cfg, list):
@@ -167,6 +198,11 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
             if not rule_name or not metric_name:
                 continue
             declared_rule_names.add(rule_name)
+
+            ch_ref_name = str(item.get("channel") or "").strip()
+            linked_channel_id = (
+                channel_by_name[ch_ref_name].id if ch_ref_name in channel_by_name else None
+            )
 
             rule = db.query(AlertRule).filter(AlertRule.name == rule_name).first()
             if rule is None:
@@ -179,6 +215,7 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                     for_count=max(1, int(item.get("for_count", 2))),
                     cooldown_seconds=max(10, int(item.get("cooldown_seconds", 300))),
                     group_window_seconds=max(1, int(item.get("group_window_seconds", 20))),
+                    channel_id=linked_channel_id,
                     source="config",
                     is_enabled=bool(item.get("is_enabled", True)),
                 )
@@ -193,6 +230,8 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                 rule.cooldown_seconds = max(
                     10, int(item.get("cooldown_seconds", rule.cooldown_seconds))
                 )
+                if linked_channel_id is not None:
+                    rule.channel_id = linked_channel_id
                 rule.is_enabled = bool(item.get("is_enabled", rule.is_enabled))
                 rule.selector = item.get("selector") or {}
             stats["rules"] += 1

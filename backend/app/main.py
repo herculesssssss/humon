@@ -136,11 +136,7 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     yaml_data = load_yaml_config(cfg.config_path)
-
-    collector_cfg = yaml_data.get("collector") if isinstance(yaml_data, dict) else None
-    if isinstance(collector_cfg, dict):
-        if "mode" in collector_cfg and not cfg.collector_mode:
-            cfg.collector_mode = str(collector_cfg["mode"]).lower()
+    cfg.apply_yaml_overrides(yaml_data)
 
     engine = create_db_engine(cfg.database_url)
     Base.metadata.create_all(bind=engine)
@@ -267,6 +263,7 @@ def create_app(
                 detail=f"Failed to read config: {exc}",
             )
 
+        cfg.apply_yaml_overrides(fresh_yaml)
         stats = sync_declarative_config(db, fresh_yaml)
         mysql_collector.reload_from_yaml(fresh_yaml)
         mysqld_exporter_collector.reload_from_yaml(fresh_yaml)

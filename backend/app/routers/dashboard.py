@@ -290,6 +290,21 @@ def get_asset_detail(
     return detail
 
 
+@router.delete("/assets/{asset_id}")
+def delete_asset(
+    asset_id: int,
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+    key = asset.asset_key
+    db.delete(asset)
+    db.commit()
+    return {"status": "deleted", "asset_key": key}
+
+
 @router.get("/assets/{asset_id}/logs")
 def get_asset_logs(
     asset_id: int,

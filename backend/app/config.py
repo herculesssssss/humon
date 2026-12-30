@@ -57,6 +57,7 @@ class Settings:
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
     static_dir: str = ""
+    _explicit_env: set[str] = field(default_factory=set, repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -69,6 +70,17 @@ class Settings:
             "HUMON_CORS_ORIGINS",
             "http://localhost:5173,http://127.0.0.1:5173",
         )
+        explicit = {
+            key
+            for key in (
+                "HUMON_COLLECTOR_MODE",
+                "HUMON_COLLECT_INTERVAL_SECONDS",
+                "HUMON_RETENTION_DAYS",
+                "HUMON_MAX_LOGS_PER_ASSET",
+                "HUMON_GROUP_WINDOW_SECONDS",
+            )
+            if os.getenv(key, "").strip() != ""
+        }
         return cls(
             app_name=os.getenv("HUMON_APP_NAME", "Humon").strip() or "Humon",
             database_url=os.getenv("HUMON_DATABASE_URL", "sqlite:///./data/humon.db").strip(),
@@ -92,7 +104,42 @@ class Settings:
             ),
             cors_origins=_split_csv(cors_raw),
             static_dir=os.getenv("HUMON_STATIC_DIR", "").strip(),
+            _explicit_env=explicit,
         )
+
+    def apply_yaml_overrides(self, yaml_data: Dict[str, Any]) -> None:
+        """在未通过环境变量显式指定时，应用 config.yaml 中的 collector / alerting 配置。"""
+        if not isinstance(yaml_data, dict):
+            return
+        collector_cfg = yaml_data.get("collector")
+        if isinstance(collector_cfg, dict):
+            if "mode" in collector_cfg and "HUMON_COLLECTOR_MODE" not in self._explicit_env:
+                mode_val = str(collector_cfg["mode"]).strip().lower()
+                if mode_val in ("mock", "real", "hybrid"):
+                    self.collector_mode = mode_val
+            if (
+                "interval_seconds" in collector_cfg
+                and "HUMON_COLLECT_INTERVAL_SECONDS" not in self._explicit_env
+            ):
+                self.collect_interval_seconds = max(5, int(collector_cfg["interval_seconds"]))
+            if (
+                "retention_days" in collector_cfg
+                and "HUMON_RETENTION_DAYS" not in self._explicit_env
+            ):
+                self.retention_days = max(1, int(collector_cfg["retention_days"]))
+            if (
+                "max_logs_per_asset" in collector_cfg
+                and "HUMON_MAX_LOGS_PER_ASSET" not in self._explicit_env
+            ):
+                self.max_logs_per_asset = max(100, int(collector_cfg["max_logs_per_asset"]))
+
+        alerting_cfg = yaml_data.get("alerting")
+        if isinstance(alerting_cfg, dict):
+            if (
+                "group_window_seconds" in alerting_cfg
+                and "HUMON_GROUP_WINDOW_SECONDS" not in self._explicit_env
+            ):
+                self.group_window_seconds = max(1, int(alerting_cfg["group_window_seconds"]))
 
 
 def load_yaml_config(config_path: str) -> Dict[str, Any]:
