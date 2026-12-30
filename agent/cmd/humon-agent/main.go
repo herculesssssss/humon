@@ -11,6 +11,7 @@ import (
 
 	"github.com/herculesssssss/humon/agent/internal/collector"
 	"github.com/herculesssssss/humon/agent/internal/config"
+	"github.com/herculesssssss/humon/agent/internal/logtail"
 	"github.com/herculesssssss/humon/agent/internal/sender"
 )
 
@@ -51,8 +52,13 @@ func main() {
 		return pushClient.Push(ctx, payload)
 	}
 
-	log.Printf("[humon-agent] starting asset=%s env=%s server=%s interval=%s",
-		cfg.AssetKey, cfg.Env, cfg.ServerURL, cfg.Interval)
+	log.Printf("[humon-agent] starting asset=%s env=%s server=%s interval=%s log_sources=%d",
+		cfg.AssetKey, cfg.Env, cfg.ServerURL, cfg.Interval, len(cfg.LogSources))
+
+	// 若配置了本地服务日志文件，则启动独立协程持续 tail 并按批次推送至 /api/ingest/logs
+	if len(cfg.LogSources) > 0 && !cfg.Once {
+		go runLogTailers(ctx, cfg, target, pushClient)
+	}
 
 	if err := pushOnce(); err != nil {
 		log.Printf("[humon-agent] initial push failed: %v", err)
@@ -79,6 +85,62 @@ func main() {
 		case <-timer.C:
 			if err := pushOnce(); err != nil {
 				log.Printf("[humon-agent] push failed: %v", err)
+			}
+		}
+	}
+}
+
+func runLogTailers(ctx context.Context, cfg config.Config, hostTarget string, client *sender.Client) {
+	tailers := make([]*logtail.FileTailer, 0, len(cfg.LogSources))
+	for _, spec := range cfg.LogSources {
+		tailers = append(tailers, logtail.NewFileTailer(spec.AssetKey, spec.FilePath, cfg.LogFromBeginning))
+	}
+	defer func() {
+		for _, t := range tailers {
+			t.Close()
+		}
+	}()
+
+	pushEntries := func(t *logtail.FileTailer, entries []logtail.LogEntry) {
+		const maxBatch = 200
+		for start := 0; start < len(entries); start += maxBatch {
+			end := start + maxBatch
+			if end > len(entries) {
+				end = len(entries)
+			}
+			payload := logtail.LogPayload{
+				AssetKey:  t.AssetKey(),
+				Name:      t.AssetKey(),
+				Env:       cfg.Env,
+				Category:  "service",
+				AssetType: "java",
+				Target:    hostTarget,
+				Labels:    map[string]string{"runtime": "java", "host": cfg.Name},
+				Entries:   entries[start:end],
+			}
+			if err := client.PushLogs(ctx, payload); err != nil {
+				log.Printf("[humon-agent] push logs failed asset=%s: %v", t.AssetKey(), err)
+			}
+		}
+	}
+
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			for _, t := range tailers {
+				if rem := t.Flush(); len(rem) > 0 {
+					pushEntries(t, rem)
+				}
+			}
+			return
+		case now := <-ticker.C:
+			for _, t := range tailers {
+				if entries := t.Poll(now); len(entries) > 0 {
+					pushEntries(t, entries)
+				}
 			}
 		}
 	}

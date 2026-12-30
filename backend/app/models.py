@@ -101,6 +101,25 @@ class MetricSample(Base):
     )
 
 
+class LogEntry(Base):
+    __tablename__ = "log_entries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    asset_id = Column(Integer, ForeignKey("assets.id", ondelete="CASCADE"), nullable=False)
+    source = Column(String(128), nullable=False, default="")
+    level = Column(String(16), nullable=False, default="INFO")  # ERROR | WARN | INFO | DEBUG
+    logger_name = Column(String(128), nullable=False, default="")
+    message = Column(Text, nullable=False, default="")
+    stack_trace = Column(Text, nullable=False, default="")
+    logged_at = Column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (
+        Index("idx_log_asset_time", "asset_id", "logged_at"),
+        Index("idx_log_asset_level_time", "asset_id", "level", "logged_at"),
+        Index("idx_log_logged_at", "logged_at"),
+    )
+
+
 class NotificationChannel(Base):
     __tablename__ = "notification_channels"
 

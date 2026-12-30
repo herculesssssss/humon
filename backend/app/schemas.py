@@ -56,3 +56,30 @@ class IngestResponse(BaseModel):
     asset_id: int
     asset_key: str
     accepted_metrics: int
+
+
+class LogEntryIn(BaseModel):
+    timestamp: Optional[dt.datetime] = None
+    level: str = Field("INFO", max_length=16)
+    logger: str = Field("", max_length=128)
+    source: str = Field("", max_length=128)
+    message: str = Field(..., min_length=1, max_length=8192)
+    stack_trace: str = Field("", max_length=32768)
+
+
+class LogIngestPayload(BaseModel):
+    asset_key: str = Field(..., min_length=1, max_length=128)
+    name: Optional[str] = None
+    env: str = Field("prod", min_length=1, max_length=64)
+    category: str = Field("service", pattern="^(infra|db|service)$")
+    asset_type: str = Field("java", min_length=1, max_length=32)
+    target: str = ""
+    labels: Dict[str, str] = Field(default_factory=dict)
+    entries: List[LogEntryIn] = Field(default_factory=list, max_length=500)
+
+
+class LogIngestResponse(BaseModel):
+    status: str = "accepted"
+    asset_id: int
+    asset_key: str
+    accepted_logs: int

@@ -14,6 +14,7 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
   const [serverUrl, setServerUrl] = useState(defaultOrigin);
   const [envCode, setEnvCode] = useState("prod");
   const [labelsText, setLabelsText] = useState("role=api,zone=az-a");
+  const [logSourcesText, setLogSourcesText] = useState("");
   const [copiedBlock, setCopiedBlock] = useState<"build" | "run" | null>(null);
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
     `HUMON_TOKEN=<YOUR_AGENT_TOKEN> \\`,
     `HUMON_ENV=${envCode.trim() || "prod"} \\`,
     labelsText.trim() ? `HUMON_LABELS=${labelsText.trim()} \\` : null,
+    logSourcesText.trim() ? `HUMON_LOG_SOURCES=${logSourcesText.trim()} \\` : null,
     `./humon-agent-linux-amd64`,
   ]
     .filter(Boolean)
@@ -110,6 +112,18 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
                 className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] focus:border-[#111111] focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[#262626]">
+              {t("agentGuide.logSources")}
+            </label>
+            <input
+              value={logSourcesText}
+              onChange={(e) => setLogSourcesText(e.target.value)}
+              placeholder="order-service=/data/logs/order-service/app.log"
+              className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
+            />
           </div>
 
           {/* Step 1: Build */}

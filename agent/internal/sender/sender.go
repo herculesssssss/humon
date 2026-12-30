@@ -14,7 +14,7 @@ import (
 
 // Client 负责将采集数据包通过 HTTP Push 上报至 Humon 服务端。
 type Client struct {
-	endpoint   string
+	serverURL  string
 	token      string
 	httpClient *http.Client
 	maxRetries int
@@ -23,8 +23,8 @@ type Client struct {
 
 func NewClient(serverURL, token string) *Client {
 	return &Client{
-		endpoint: serverURL + "/api/ingest",
-		token:    token,
+		serverURL: serverURL,
+		token:     token,
 		httpClient: &http.Client{
 			Timeout: 8 * time.Second,
 		},
@@ -34,6 +34,14 @@ func NewClient(serverURL, token string) *Client {
 }
 
 func (c *Client) Push(ctx context.Context, payload collector.Payload) error {
+	return c.postJSON(ctx, c.serverURL+"/api/ingest", payload)
+}
+
+func (c *Client) PushLogs(ctx context.Context, payload any) error {
+	return c.postJSON(ctx, c.serverURL+"/api/ingest/logs", payload)
+}
+
+func (c *Client) postJSON(ctx context.Context, endpoint string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal payload: %w", err)
@@ -50,7 +58,7 @@ func (c *Client) Push(ctx context.Context, payload collector.Payload) error {
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return fmt.Errorf("build request: %w", err)
 		}

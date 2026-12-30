@@ -31,6 +31,7 @@ export interface AssetItem {
   collector_type: string;
   source: string;
   status: "healthy" | "warning" | "critical" | "down";
+  has_replication?: boolean;
   heartbeat_timeout_seconds: number;
   last_seen_at: string | null;
   active_alerts: number;
@@ -67,6 +68,25 @@ export interface AssetDetail extends AssetItem {
   diagnostics?: Record<string, string>;
   series: Record<string, SeriesPoint[]>;
   events: AlertEventItem[];
+}
+
+export interface LogEntryItem {
+  id: number;
+  logged_at: string;
+  level: "ERROR" | "WARN" | "INFO" | "DEBUG";
+  logger: string;
+  source: string;
+  message: string;
+  stack_trace: string;
+  stack_lines: number;
+}
+
+export interface AssetLogsResponse {
+  asset_id: number;
+  asset_key: string;
+  total: number;
+  counts: Record<"ERROR" | "WARN" | "INFO" | "DEBUG", number>;
+  entries: LogEntryItem[];
 }
 
 export interface OverviewResponse {
@@ -220,6 +240,17 @@ export const api = {
   },
   assetDetail: (id: number, range: string) =>
     request<AssetDetail>(`/api/assets/${id}?range=${encodeURIComponent(range)}`),
+  assetLogs: (
+    id: number,
+    params: { level?: string; q?: string; range?: string; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.level && params.level !== "all") qs.set("level", params.level);
+    if (params.q) qs.set("q", params.q);
+    if (params.range) qs.set("range", params.range);
+    if (params.limit) qs.set("limit", String(params.limit));
+    return request<AssetLogsResponse>(`/api/assets/${id}/logs?${qs.toString()}`);
+  },
   simulateAnomaly: (payload: {
     asset_key: string;
     metric_name: string;

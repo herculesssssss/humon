@@ -50,6 +50,7 @@ class Settings:
     collector_mode: str = "mock"  # mock | real | hybrid
     collect_interval_seconds: int = 15
     retention_days: int = 7
+    max_logs_per_asset: int = 5000
     group_window_seconds: int = 20
     public_base_url: str = "http://localhost:5173"
     cors_origins: List[str] = field(
@@ -82,6 +83,7 @@ class Settings:
                 5, int(os.getenv("HUMON_COLLECT_INTERVAL_SECONDS", "15"))
             ),
             retention_days=max(1, int(os.getenv("HUMON_RETENTION_DAYS", "7"))),
+            max_logs_per_asset=max(100, int(os.getenv("HUMON_MAX_LOGS_PER_ASSET", "5000"))),
             group_window_seconds=max(
                 1, int(os.getenv("HUMON_GROUP_WINDOW_SECONDS", "20"))
             ),

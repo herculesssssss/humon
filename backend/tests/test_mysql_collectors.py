@@ -24,6 +24,9 @@ mysql_global_status_commands_total{command="rollback"} 100
 mysql_global_status_slow_queries 12
 mysql_global_status_innodb_buffer_pool_read_requests 100000
 mysql_global_status_innodb_buffer_pool_reads 1000
+mysql_global_status_innodb_row_lock_current_waits 2
+mysql_global_status_innodb_row_lock_time_avg 18
+mysql_info_schema_innodb_metrics_lock_lock_deadlocks_total 5
 mysql_slave_status_slave_io_running{channel_name="ch1"} 1
 mysql_slave_status_slave_sql_running{channel_name="ch1"} 1
 mysql_slave_status_seconds_behind_master{channel_name="ch1"} 0.5
@@ -40,6 +43,9 @@ mysql_global_status_commands_total{command="rollback"} 150
 mysql_global_status_slow_queries 14
 mysql_global_status_innodb_buffer_pool_read_requests 110000
 mysql_global_status_innodb_buffer_pool_reads 1100
+mysql_global_status_innodb_row_lock_current_waits 6
+mysql_global_status_innodb_row_lock_time_avg 45
+mysql_info_schema_innodb_metrics_lock_lock_deadlocks_total 7
 mysql_slave_status_slave_io_running{channel_name="ch1"} 1
 mysql_slave_status_slave_sql_running{channel_name="ch1"} 1
 mysql_slave_status_seconds_behind_master{channel_name="ch1"} 1.2
@@ -95,6 +101,9 @@ def test_mysql_collector_extract_and_replication_states() -> None:
                 "Slow_queries": "4",
                 "Innodb_buffer_pool_read_requests": "50000",
                 "Innodb_buffer_pool_reads": "500",
+                "Innodb_row_lock_current_waits": "1",
+                "Innodb_row_lock_time_avg": "12",
+                "Innodb_deadlocks": "3",
             },
             variables_map={"max_connections": "200", "version": "5.7.44"},
             replica_rows=[
@@ -116,6 +125,8 @@ def test_mysql_collector_extract_and_replication_states() -> None:
     assert m1["db.connections.usage_pct"] == 30.0
     assert m1["db.threads.running"] == 5.0
     assert m1["db.cache.hit_pct"] == 99.0
+    assert m1["db.locks.waiting"] == 1.0
+    assert m1["db.locks.wait_avg_ms"] == 12.0
     assert m1["db.replication.io_running"] == 1.0
     assert m1["db.replication.sql_running"] == 1.0
     assert m1["db.replication.lag_s"] == 1.0
@@ -136,6 +147,9 @@ def test_mysql_collector_extract_and_replication_states() -> None:
                 "Slow_queries": "6",
                 "Innodb_buffer_pool_read_requests": "60000",
                 "Innodb_buffer_pool_reads": "700",
+                "Innodb_row_lock_current_waits": "11",
+                "Innodb_row_lock_time_avg": "180",
+                "Innodb_deadlocks": "5",
             },
             variables_map={"max_connections": "200", "version": "8.0.36"},
             replica_rows=[
@@ -158,6 +172,10 @@ def test_mysql_collector_extract_and_replication_states() -> None:
     assert m2["db.slow_queries.rate"] == 12.0
     # delta_req = 10000, delta_reads = 200 => 98.0%
     assert m2["db.cache.hit_pct"] == 98.0
+    assert m2["db.locks.waiting"] == 11.0
+    assert m2["db.locks.wait_avg_ms"] == 180.0
+    # delta_dl = 2 / 10s * 60 = 12.0/m
+    assert m2["db.deadlocks.rate"] == 12.0
     assert m2["db.replication.io_running"] == 1.0
     assert m2["db.replication.sql_running"] == 0.0
     assert "db.replication.lag_s" not in m2
@@ -190,6 +208,12 @@ def test_mysqld_exporter_parser_deltas_and_multichannel() -> None:
     assert m2["db.tps"] == 40.0
     assert m2["db.slow_queries.rate"] == 12.0
     assert m2["db.cache.hit_pct"] == 99.0
+    assert m2["db.locks.waiting"] == 6.0
+    assert m2["db.locks.wait_avg_ms"] == 45.0
+    assert m2["db.deadlocks.rate"] == 12.0
+    assert derive_asset_status("db", {"db.up": 1.0, "db.locks.waiting": 4.0}) == "warning"
+    assert derive_asset_status("db", {"db.up": 1.0, "db.locks.waiting": 10.0}) == "critical"
+    assert derive_asset_status("db", {"db.up": 1.0, "db.cache.hit_pct": 82.0}) == "warning"
     # 多通道汇总：sql_running 取 min=0, lag_s 取 max=8.5
     assert m2["db.replication.io_running"] == 1.0
     assert m2["db.replication.sql_running"] == 0.0
@@ -302,5 +326,65 @@ alert_rules:
 
         detail = client.get(f"/api/assets/{asset['id']}?range=1h", headers=headers).json()
         assert "top-secret-password-999" not in str(detail)
+        assert detail["has_replication"] is True
         assert detail["diagnostics"]["source_host"] == "10.0.0.21:3306"
         assert "duplicate key" in detail["diagnostics"]["replication_error"]
+
+
+def test_standalone_mysql_has_no_replication_and_promoted_replica_clears_flag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        """
+environments:
+  - code: prod
+    name: Production
+    region: az-1
+assets:
+  - asset_key: prod-mysql-standalone
+    env: prod
+    category: db
+    asset_type: mysql
+    name: mysql-standalone
+    collector_type: mysql
+    target: 10.0.0.31:3306
+    mysql:
+      user: monitor_ro
+      password: test-password
+""",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path / 'standalone.db'}",
+        config_path=str(cfg_file),
+        jwt_secret="test-secret-key-at-least-32-bytes-long",
+        admin_username="admin",
+        admin_password="secret-password",
+        collector_mode="real",
+    )
+    app = create_app(settings=settings, enable_scheduler=False)
+
+    def _query_standalone(_cfg):
+        return (
+            {"threads_connected": "15", "threads_running": "1", "questions": "1000"},
+            {"max_connections": "100", "version": "8.0.36"},
+            [],
+            "",
+        )
+
+    monkeypatch.setattr(app.state.mysql_collector, "_query_instance", _query_standalone)
+    with app.state.session_factory() as db:
+        asyncio.run(app.state.mysql_collector.collect_once(db, app.state.metric_store))
+
+    with TestClient(app) as client:
+        headers = _login_headers(client)
+        assets = client.get("/api/assets?env=prod&category=db", headers=headers).json()
+        assert len(assets) == 1
+        assert assets[0]["has_replication"] is False
+        assert "db.replication.lag_s" not in assets[0]["metrics"]
+        assert "db.replication.io_running" not in assets[0]["metrics"]
+
+        detail = client.get(f"/api/assets/{assets[0]['id']}?range=1h", headers=headers).json()
+        assert detail["has_replication"] is False
+        assert "db.replication.lag_s" not in detail["series"]

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, get_db
 from app.models import AlertEvent, AlertState, Asset, Environment, User, utcnow
+from app.services.logs import query_asset_logs
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
@@ -44,12 +45,44 @@ def _match_labels(asset_labels: Dict[str, str], required: Dict[str, str]) -> boo
     return True
 
 
+_REPLICATION_METRICS = {
+    "db.replication.lag_s",
+    "db.replication.io_running",
+    "db.replication.sql_running",
+}
+
+
+def _normalize_db_metrics(
+    category: str, latest_metrics: Dict[str, Dict[str, object]]
+) -> tuple[Dict[str, Dict[str, object]], bool]:
+    """区分数据库资产当前是否配置主从，并自动过滤主从解除后残留的过期复制指标。"""
+    if category != "db":
+        return latest_metrics, False
+
+    up_snap = latest_metrics.get("db.up")
+    up_is_alive = up_snap is not None and float(up_snap.get("value", 0)) >= 1.0
+    up_ts = str(up_snap.get("collected_at") or "") if up_snap else ""
+
+    cleaned: Dict[str, Dict[str, object]] = {}
+    has_replication = False
+    for name, snap in latest_metrics.items():
+        if name in _REPLICATION_METRICS:
+            snap_ts = str(snap.get("collected_at") or "")
+            # 若实例在线且最新一轮采样未再上报复制指标，则说明当前未配置主从，忽略历史残留点
+            if up_is_alive and up_ts and snap_ts and snap_ts < up_ts:
+                continue
+            has_replication = True
+        cleaned[name] = snap
+    return cleaned, has_replication
+
+
 def _serialize_asset(
     asset: Asset,
     env_code: str,
     latest_metrics: Dict[str, Dict[str, object]],
     active_alerts: int = 0,
 ) -> Dict[str, Any]:
+    metrics_out, has_replication = _normalize_db_metrics(asset.category, latest_metrics)
     return {
         "id": asset.id,
         "asset_key": asset.asset_key,
@@ -62,10 +95,11 @@ def _serialize_asset(
         "collector_type": asset.collector_type,
         "source": asset.source,
         "status": asset.status,
+        "has_replication": has_replication,
         "heartbeat_timeout_seconds": asset.heartbeat_timeout_seconds,
         "last_seen_at": asset.last_seen_at.isoformat() + "Z" if asset.last_seen_at else None,
         "active_alerts": active_alerts,
-        "metrics": latest_metrics,
+        "metrics": metrics_out,
     }
 
 
@@ -219,6 +253,8 @@ def get_asset_detail(
         latest_metrics=latest_map.get(asset.id, {}),
         active_alerts=active_count,
     )
+    if asset.category == "db" and not detail["has_replication"]:
+        series = {k: v for k, v in series.items() if k not in _REPLICATION_METRICS}
     diagnostics: Dict[str, str] = {}
     if asset.collector_type == "mysql" and hasattr(request.app.state, "mysql_collector"):
         diagnostics = request.app.state.mysql_collector.get_diagnostics(asset.asset_key)
@@ -246,6 +282,25 @@ def get_asset_detail(
         for ev in events
     ]
     return detail
+
+
+@router.get("/assets/{asset_id}/logs")
+def get_asset_logs(
+    asset_id: int,
+    level: Optional[str] = Query("all"),
+    q_text: Optional[str] = Query(None, alias="q"),
+    time_range: str = Query("1h", alias="range"),
+    limit: int = Query(200, ge=1, le=500),
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+    since: Optional[dt.datetime] = None
+    if time_range != "all" and time_range in RANGE_SECONDS:
+        since = utcnow() - dt.timedelta(seconds=RANGE_SECONDS[time_range])
+    return query_asset_logs(db, asset=asset, level=level, q_text=q_text, since=since, limit=limit)
 
 
 @router.get("/overview")

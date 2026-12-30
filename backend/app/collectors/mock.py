@@ -9,8 +9,75 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.collectors.base import AssetSpec, MetricPoint
-from app.models import Asset, Environment, utcnow
+from app.models import Asset, Environment, LogEntry, utcnow
+from app.services.logs import prune_asset_logs_ring
 from app.store.base import MetricRecord, MetricStore
+
+_DEMO_JAVA_LOGS: List[Tuple[str, str, str, str]] = [
+    (
+        "INFO",
+        "c.h.order.OrderController",
+        "POST /api/v1/orders completed in 42ms orderId=ORD-20261230-8821 status=200",
+        "",
+    ),
+    (
+        "DEBUG",
+        "c.h.order.repo.OrderMapper",
+        "Executing prepared statement selectByOrderNo params=[ORD-20261230-8821] rows=1",
+        "",
+    ),
+    (
+        "INFO",
+        "c.h.gateway.AccessFilter",
+        "Route matched upstream=order-service latency=38ms traceId=7f9c2a104e8b",
+        "",
+    ),
+    (
+        "WARN",
+        "c.z.hikari.pool.HikariPool",
+        "HikariPool-1 - Thread starvation or clock leap detected (active=18/20, pending=4)",
+        "",
+    ),
+    (
+        "ERROR",
+        "c.h.order.service.PaymentClient",
+        "java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 3000ms.",
+        "\n".join(
+            [
+                "java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 3000ms.",
+                "\tat com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)",
+                "\tat com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)",
+                "\tat com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:100)",
+                "\tat com.humon.order.service.OrderServiceImpl.submitOrder(OrderServiceImpl.java:148)",
+                "\tat com.humon.order.controller.OrderController.create(OrderController.java:63)",
+                "Caused by: java.net.SocketTimeoutException: connect timed out",
+                "\tat java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:546)",
+                "\tat java.base/java.net.Socket.connect(Socket.java:633)",
+                "\t... 24 common frames omitted",
+            ]
+        ),
+    ),
+    (
+        "WARN",
+        "c.h.order.service.InventoryClient",
+        "Retry #2 for SKU-40912 inventory lock took 612ms (threshold=300ms)",
+        "",
+    ),
+    (
+        "ERROR",
+        "c.h.auth.JwtVerifier",
+        "java.lang.NullPointerException: Cannot invoke \"String.startsWith(String)\" because \"authHeader\" is null",
+        "\n".join(
+            [
+                "java.lang.NullPointerException: Cannot invoke \"String.startsWith(String)\" because \"authHeader\" is null",
+                "\tat com.humon.auth.JwtVerifier.extractBearer(JwtVerifier.java:84)",
+                "\tat com.humon.auth.AuthInterceptor.preHandle(AuthInterceptor.java:41)",
+                "\tat org.springframework.web.servlet.HandlerExecutionChain.applyPreHandle(HandlerExecutionChain.java:146)",
+                "\tat org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1084)",
+            ]
+        ),
+    ),
+]
 
 
 @dataclass
@@ -66,6 +133,16 @@ class MockCollector:
                 target="10.0.0.21:3306",
                 collector_type="mock",
                 labels={"engine": "mysql", "role": "primary", "tier": "core"},
+            ),
+            AssetSpec(
+                asset_key="mock-prod-mysql-02",
+                env_code="prod",
+                category="db",
+                asset_type="mysql",
+                name="mysql-replica-01",
+                target="10.0.0.23:3306",
+                collector_type="mock",
+                labels={"engine": "mysql", "role": "replica", "tier": "core"},
             ),
             AssetSpec(
                 asset_key="mock-prod-redis-01",
@@ -246,21 +323,39 @@ class MockCollector:
             ]
         elif spec.category == "db":
             is_redis = spec.asset_type == "redis"
+            is_replica = spec.labels.get("role") == "replica"
             conn_active = max(5.0, (140.0 if is_prod else 35.0) + wave * 25.0 + jitter * 3.0)
             conn_pct = min(98.0, max(5.0, conn_active / 3.0))
             slow_q = 0.0 if is_redis else max(0.0, 1.4 + wave * 1.1 + random.uniform(-0.3, 0.5))
-            rep_lag = 0.0 if is_redis else max(0.0, 0.45 + abs(wave) * 0.6 + random.uniform(0, 0.25))
             qps = max(40.0, (1850.0 if is_redis else 620.0) + wave * 210.0 + random.uniform(-30, 40))
             hit_pct = min(99.9, max(82.0, (98.4 if is_redis else 94.2) + wave * 0.8))
             raw = [
                 ("db.connections.active", conn_active, "conn"),
                 ("db.connections.usage_pct", conn_pct, "%"),
                 ("db.slow_queries.rate", slow_q, "/min"),
-                ("db.replication.lag_s", rep_lag, "s"),
                 ("db.qps", qps, "qps"),
                 ("db.cache.hit_pct", hit_pct, "%"),
                 ("db.up", 1.0, ""),
             ]
+            if not is_redis:
+                threads_running = max(1.0, round((3.0 if is_prod else 1.0) + abs(wave) * 3.0, 0))
+                raw.extend(
+                    [
+                        ("db.threads.running", threads_running, ""),
+                        ("db.locks.waiting", 0.0, ""),
+                        ("db.deadlocks.rate", 0.0, "/m"),
+                    ]
+                )
+            # 仅真正配置了主从的从库上报复制状态与延迟指标，单机/主库/Redis 不产生主从指标
+            if is_replica:
+                rep_lag = max(0.0, 0.45 + abs(wave) * 0.6 + random.uniform(0, 0.25))
+                raw.extend(
+                    [
+                        ("db.replication.io_running", 1.0, ""),
+                        ("db.replication.sql_running", 1.0, ""),
+                        ("db.replication.lag_s", rep_lag, "s"),
+                    ]
+                )
         else:
             req_rate = max(10.0, (420.0 if is_prod else 85.0) + wave * 95.0 + random.uniform(-15, 20))
             err_rate = max(0.0, min(100.0, 0.35 + abs(wave) * 0.4 + random.uniform(-0.1, 0.2)))
@@ -323,8 +418,58 @@ class MockCollector:
                         )
                     )
         written = store.write_batch(db, records)
+        self._emit_service_logs(db, asset_map, now)
         db.commit()
         return written
+
+    def _emit_service_logs(
+        self, db: Session, asset_map: Dict[str, Asset], now: dt.datetime
+    ) -> None:
+        """为演示服务生成 Java / Spring Boot 示例日志（含多行堆栈），并限制单服务演示日志条数。"""
+        for spec in self._specs:
+            if spec.category != "service":
+                continue
+            asset = asset_map.get(spec.asset_key)
+            if asset is None:
+                continue
+            existing = db.query(LogEntry.id).filter(LogEntry.asset_id == asset.id).first()
+            if existing is None:
+                # 首次回填近期 14 条混合级别日志，确保打开即有完整排障体验
+                seed_rows: List[LogEntry] = []
+                for idx in range(14):
+                    level, logger_name, msg, stack = _DEMO_JAVA_LOGS[idx % len(_DEMO_JAVA_LOGS)]
+                    seed_rows.append(
+                        LogEntry(
+                            asset_id=asset.id,
+                            source="app.log",
+                            level=level,
+                            logger_name=logger_name,
+                            message=msg,
+                            stack_trace=stack,
+                            logged_at=now - dt.timedelta(minutes=(14 - idx) * 2),
+                        )
+                    )
+                db.add_all(seed_rows)
+                db.flush()
+            else:
+                # 每轮采样追加 1 条最新日志，方便体验实时 tail 刷新
+                pick = random.choices(
+                    _DEMO_JAVA_LOGS, weights=[40, 20, 25, 8, 2, 4, 1], k=1
+                )[0]
+                level, logger_name, msg, stack = pick
+                db.add(
+                    LogEntry(
+                        asset_id=asset.id,
+                        source="app.log",
+                        level=level,
+                        logger_name=logger_name,
+                        message=msg,
+                        stack_trace=stack,
+                        logged_at=now,
+                    )
+                )
+                db.flush()
+                prune_asset_logs_ring(db, asset.id, 300)
 
     def collect_once(self, db: Session, store: MetricStore) -> int:
         asset_map = self.ensure_assets(db)
@@ -349,8 +494,58 @@ class MockCollector:
                     )
                 )
         written = store.write_batch(db, records)
+        self._emit_service_logs(db, asset_map, now)
         db.commit()
         return written
+
+    def _emit_service_logs(
+        self, db: Session, asset_map: Dict[str, Asset], now: dt.datetime
+    ) -> None:
+        """为演示服务生成 Java / Spring Boot 示例日志（含多行堆栈），并限制单服务演示日志条数。"""
+        for spec in self._specs:
+            if spec.category != "service":
+                continue
+            asset = asset_map.get(spec.asset_key)
+            if asset is None:
+                continue
+            existing = db.query(LogEntry.id).filter(LogEntry.asset_id == asset.id).first()
+            if existing is None:
+                # 首次回填近期 14 条混合级别日志，确保打开即有完整排障体验
+                seed_rows: List[LogEntry] = []
+                for idx in range(14):
+                    level, logger_name, msg, stack = _DEMO_JAVA_LOGS[idx % len(_DEMO_JAVA_LOGS)]
+                    seed_rows.append(
+                        LogEntry(
+                            asset_id=asset.id,
+                            source="app.log",
+                            level=level,
+                            logger_name=logger_name,
+                            message=msg,
+                            stack_trace=stack,
+                            logged_at=now - dt.timedelta(minutes=(14 - idx) * 2),
+                        )
+                    )
+                db.add_all(seed_rows)
+                db.flush()
+            else:
+                # 每轮采样追加 1 条最新日志，方便体验实时 tail 刷新
+                pick = random.choices(
+                    _DEMO_JAVA_LOGS, weights=[40, 20, 25, 8, 2, 4, 1], k=1
+                )[0]
+                level, logger_name, msg, stack = pick
+                db.add(
+                    LogEntry(
+                        asset_id=asset.id,
+                        source="app.log",
+                        level=level,
+                        logger_name=logger_name,
+                        message=msg,
+                        stack_trace=stack,
+                        logged_at=now,
+                    )
+                )
+                db.flush()
+                prune_asset_logs_ring(db, asset.id, 300)
 
 
 def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
@@ -378,6 +573,7 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
         if (
             metrics.get("db.connections.usage_pct", 0.0) >= 85.0
             or metrics.get("db.replication.lag_s", 0.0) >= 10.0
+            or metrics.get("db.locks.waiting", 0.0) >= 10.0
             or (
                 "db.replication.io_running" in metrics
                 and metrics["db.replication.io_running"] < 1.0
@@ -392,6 +588,8 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
             metrics.get("db.connections.usage_pct", 0.0) >= 70.0
             or metrics.get("db.replication.lag_s", 0.0) >= 3.0
             or metrics.get("db.slow_queries.rate", 0.0) >= 10.0
+            or metrics.get("db.locks.waiting", 0.0) >= 3.0
+            or ("db.cache.hit_pct" in metrics and metrics["db.cache.hit_pct"] < 85.0)
         ):
             return "warning"
         return "healthy"

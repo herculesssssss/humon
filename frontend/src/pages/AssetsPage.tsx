@@ -21,8 +21,8 @@ type SortKey =
   | "infra.disk.usage_pct"
   | "infra.load.1m"
   | "db.connections.usage_pct"
+  | "db.cache.hit_pct"
   | "db.slow_queries.rate"
-  | "db.replication.lag_s"
   | "db.qps"
   | "http.req.rate"
   | "http.latency.p95_ms"
@@ -183,7 +183,7 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
         </div>
       </div>
 
-      {/* 资产紧凑表（全指标列支持点击排序，标签支持一键筛选） */}
+      {/* 统一资产表：数据库分类保持通用黄金信号列，主从细节在详情抽屉按能力展开 */}
       <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[13px]">
@@ -219,10 +219,10 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                       {renderSortButton("db.connections.usage_pct", t("assets.col.conn"))}
                     </th>
                     <th className="px-2.5 py-2.5 font-medium">
-                      {renderSortButton("db.slow_queries.rate", t("assets.col.slow"))}
+                      {renderSortButton("db.cache.hit_pct", t("assets.col.cacheHit"))}
                     </th>
                     <th className="px-2.5 py-2.5 font-medium">
-                      {renderSortButton("db.replication.lag_s", t("assets.col.lag"))}
+                      {renderSortButton("db.slow_queries.rate", t("assets.col.slow"))}
                     </th>
                     <th className="px-2.5 py-2.5 font-medium">
                       {renderSortButton("db.qps", t("assets.col.qps"))}
@@ -259,6 +259,7 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                     locale,
                     a.heartbeat_timeout_seconds
                   );
+
                   return (
                     <tr
                       key={a.id}
@@ -334,30 +335,22 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                         );
                       })()}
                       {category === "db" && (() => {
-                        const ioVal = a.metrics["db.replication.io_running"]?.value;
-                        const sqlVal = a.metrics["db.replication.sql_running"]?.value;
-                        const ioBroken = ioVal !== undefined && ioVal < 1;
-                        const sqlBroken = sqlVal !== undefined && sqlVal < 1;
+                        const hitVal = a.metrics["db.cache.hit_pct"]?.value;
+                        const lowHit = hitVal !== undefined && hitVal < 90;
                         return (
                           <>
                             <td className="px-2.5 py-3">
                               <MiniBar value={a.metrics["db.connections.usage_pct"]?.value} />
                             </td>
-                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                              {fmtNum(a.metrics["db.slow_queries.rate"]?.value)}
+                            <td
+                              className={`whitespace-nowrap px-2.5 py-3 font-medium tabular-nums ${
+                                lowHit ? "text-[#b45309]" : "text-[#111111]"
+                              }`}
+                            >
+                              {fmtNum(hitVal, "%")}
                             </td>
                             <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                              {ioBroken || sqlBroken ? (
-                                <span className="inline-flex items-center rounded-[4px] border border-[#fecaca] bg-[#fef2f2] px-1.5 py-0.5 text-xs font-medium text-[#b91c1c]">
-                                  {ioBroken && sqlBroken
-                                    ? t("db.rep.brokenBoth")
-                                    : ioBroken
-                                    ? t("db.rep.brokenIo")
-                                    : t("db.rep.brokenSql")}
-                                </span>
-                              ) : (
-                                fmtNum(a.metrics["db.replication.lag_s"]?.value, " s")
-                              )}
+                              {fmtNum(a.metrics["db.slow_queries.rate"]?.value)}
                             </td>
                             <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
                               {fmtNum(a.metrics["db.qps"]?.value)}

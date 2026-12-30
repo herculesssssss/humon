@@ -27,6 +27,7 @@ from app.routers import dashboard as dashboard_router
 from app.routers import ingest as ingest_router
 from app.services.alert_engine import AlertEngine
 from app.services.config_sync import sync_declarative_config
+from app.services.logs import prune_logs_older_than
 from app.services.watchdog import check_agent_heartbeats
 from app.services.wecom import WeComNotifier
 from app.store.sqlite_store import SQLiteMetricStore
@@ -182,6 +183,7 @@ def create_app(
                         prune_ticks = 0
                         cutoff = utcnow() - dt.timedelta(days=cfg.retention_days)
                         metric_store.prune_older_than(db, cutoff)
+                        prune_logs_older_than(db, cutoff)
             except asyncio.CancelledError:
                 break
             except Exception as exc:

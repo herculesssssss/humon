@@ -39,6 +39,7 @@ class _MySQLCounterSnapshot:
     slow_queries: Optional[float]
     bp_read_requests: Optional[float]
     bp_reads: Optional[float]
+    deadlocks: Optional[float] = None
 
 
 @dataclass
@@ -80,8 +81,11 @@ def _compute_mysql_metrics(
     bp_read_requests: Optional[float],
     bp_reads: Optional[float],
     replication: Optional[_ReplicationSnapshot],
+    row_lock_current_waits: Optional[float] = None,
+    row_lock_time_avg_ms: Optional[float] = None,
+    deadlocks: Optional[float] = None,
 ) -> List[Tuple[str, float, str]]:
-    """统一计算 MySQL 实例与主从复制指标，供直连与 mysqld_exporter 共用。"""
+    """统一计算 MySQL 实例、锁竞争与主从复制指标，供直连与 mysqld_exporter 共用。"""
     if not up:
         return [("db.up", 0.0, "")]
 
@@ -96,6 +100,11 @@ def _compute_mysql_metrics(
     if threads_running is not None:
         results.append(("db.threads.running", round(threads_running, 2), ""))
 
+    if row_lock_current_waits is not None:
+        results.append(("db.locks.waiting", round(max(0.0, row_lock_current_waits), 2), ""))
+    if row_lock_time_avg_ms is not None:
+        results.append(("db.locks.wait_avg_ms", round(max(0.0, row_lock_time_avg_ms), 2), "ms"))
+
     prev = cache.get(asset_key)
     curr = _MySQLCounterSnapshot(
         ts=ts,
@@ -104,6 +113,7 @@ def _compute_mysql_metrics(
         slow_queries=slow_queries,
         bp_read_requests=bp_read_requests,
         bp_reads=bp_reads,
+        deadlocks=deadlocks,
     )
     cache[asset_key] = curr
 
@@ -121,6 +131,10 @@ def _compute_mysql_metrics(
             delta_slow = curr.slow_queries - prev.slow_queries
             if delta_slow >= 0:
                 results.append(("db.slow_queries.rate", round((delta_slow / dt_sec) * 60.0, 2), "/m"))
+        if curr.deadlocks is not None and prev.deadlocks is not None:
+            delta_dl = curr.deadlocks - prev.deadlocks
+            if delta_dl >= 0:
+                results.append(("db.deadlocks.rate", round((delta_dl / dt_sec) * 60.0, 2), "/m"))
 
     # InnoDB 缓冲池命中率：有前值且有新读请求时优先用窗口增量，否则用累计比值
     hit_pct: Optional[float] = None
@@ -291,6 +305,19 @@ class MySQLCollector:
                     else:
                         raise
 
+                # 若 SHOW GLOBAL STATUS 未直接暴露死锁计数，尝试从 INNODB_METRICS 只读获取
+                if "innodb_deadlocks" not in status_map:
+                    try:
+                        cur.execute(
+                            "SELECT COUNT AS cnt FROM information_schema.INNODB_METRICS "
+                            "WHERE NAME = 'lock_deadlocks' LIMIT 1"
+                        )
+                        dl_row = cur.fetchone()
+                        if dl_row and dl_row.get("cnt") is not None:
+                            status_map["innodb_deadlocks"] = str(dl_row["cnt"])
+                    except Exception:
+                        pass
+
                 return status_map, variables_map, replica_rows, replica_note
         finally:
             conn.close()
@@ -326,6 +353,9 @@ class MySQLCollector:
         slow_queries = _to_float(s_map.get("slow_queries"))
         bp_read_requests = _to_float(s_map.get("innodb_buffer_pool_read_requests"))
         bp_reads = _to_float(s_map.get("innodb_buffer_pool_reads"))
+        row_lock_waits = _to_float(s_map.get("innodb_row_lock_current_waits"))
+        row_lock_avg_ms = _to_float(s_map.get("innodb_row_lock_time_avg"))
+        deadlocks = _to_float(s_map.get("innodb_deadlocks"))
 
         diag: Dict[str, str] = {}
         if v_map.get("version"):
@@ -400,6 +430,9 @@ class MySQLCollector:
             bp_read_requests=bp_read_requests,
             bp_reads=bp_reads,
             replication=replication,
+            row_lock_current_waits=row_lock_waits,
+            row_lock_time_avg_ms=row_lock_avg_ms,
+            deadlocks=deadlocks,
         )
 
     async def collect_once(self, db: Session, store: MetricStore) -> int:
@@ -516,6 +549,9 @@ class MySQLExporterCollector:
         slow_queries: Optional[float] = None
         bp_read_requests: Optional[float] = None
         bp_reads: Optional[float] = None
+        row_lock_waits: Optional[float] = None
+        row_lock_avg_ms: Optional[float] = None
+        deadlocks: Optional[float] = None
 
         io_vals: List[float] = []
         sql_vals: List[float] = []
@@ -554,6 +590,15 @@ class MySQLExporterCollector:
                 bp_read_requests = s.value
             elif name == "mysql_global_status_innodb_buffer_pool_reads":
                 bp_reads = s.value
+            elif name == "mysql_global_status_innodb_row_lock_current_waits":
+                row_lock_waits = s.value
+            elif name == "mysql_global_status_innodb_row_lock_time_avg":
+                row_lock_avg_ms = s.value
+            elif name in (
+                "mysql_global_status_innodb_deadlocks",
+                "mysql_info_schema_innodb_metrics_lock_lock_deadlocks_total",
+            ):
+                deadlocks = s.value
             elif name in (
                 "mysql_slave_status_slave_io_running",
                 "mysql_slave_status_replica_io_running",
@@ -606,6 +651,9 @@ class MySQLExporterCollector:
             bp_read_requests=bp_read_requests,
             bp_reads=bp_reads,
             replication=replication,
+            row_lock_current_waits=row_lock_waits,
+            row_lock_time_avg_ms=row_lock_avg_ms,
+            deadlocks=deadlocks,
         )
 
     async def collect_once(self, db: Session, store: MetricStore) -> int:

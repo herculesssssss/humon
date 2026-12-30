@@ -22,6 +22,7 @@ import {
   isPerMountDiskMetric,
   parseDiskPartitions,
 } from "../utils/metricsMeta";
+import { ServiceLogsPanel } from "./ServiceLogsPanel";
 import { MiniBar, StatusBadge } from "./StatusBadge";
 
 interface AssetDrawerProps {
@@ -66,6 +67,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   const [loading, setLoading] = useState(false);
   const [simBusy, setSimBusy] = useState(false);
   const [hoveredMetric, setHoveredMetric] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"metrics" | "logs">("metrics");
 
   const load = async () => {
     if (assetId === null) return;
@@ -77,6 +79,10 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    setActiveTab("metrics");
+  }, [assetId]);
 
   useEffect(() => {
     if (assetId !== null) {
@@ -98,11 +104,23 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
 
   if (assetId === null) return null;
 
+  const ioRunning = detail?.metrics["db.replication.io_running"]?.value;
+  const sqlRunning = detail?.metrics["db.replication.sql_running"]?.value;
+  const repLag = detail?.metrics["db.replication.lag_s"]?.value;
+  const hasReplication = Boolean(
+    detail?.has_replication ||
+      ioRunning !== undefined ||
+      sqlRunning !== undefined ||
+      repLag !== undefined
+  );
+
   const primarySimMetric =
     detail?.category === "infra"
       ? { name: "infra.cpu.usage_pct", spike: 95.5 }
       : detail?.category === "db"
-      ? { name: "db.replication.lag_s", spike: 14.2 }
+      ? hasReplication
+        ? { name: "db.replication.lag_s", spike: 14.2 }
+        : { name: "db.connections.usage_pct", spike: 92.5 }
       : { name: "http.error.rate_pct", spike: 12.8 };
 
   const handleSimulate = async (clear: boolean) => {
@@ -123,10 +141,6 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
     }
   };
 
-  const ioRunning = detail?.metrics["db.replication.io_running"]?.value;
-  const sqlRunning = detail?.metrics["db.replication.sql_running"]?.value;
-  const repLag = detail?.metrics["db.replication.lag_s"]?.value;
-  const hasReplication = ioRunning !== undefined || sqlRunning !== undefined;
   const diskPartitions = detail?.category === "infra" ? parseDiskPartitions(detail.metrics) : [];
 
   const seriesEntries = Object.entries(detail?.series || {}).filter(
@@ -149,7 +163,11 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#dfdfdf] bg-white shadow-level-3">
+      <div
+        className={`flex h-full w-full flex-col border-l border-[#dfdfdf] bg-white shadow-level-3 transition-[max-width] duration-150 ${
+          activeTab === "logs" ? "max-w-3xl" : "max-w-2xl"
+        }`}
+      >
         {/* 顶部标题栏 */}
         <div className="flex items-center justify-between border-b border-[#ededed] bg-white px-6 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -178,10 +196,38 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
           </button>
         </div>
 
+        {/* 应用服务抽屉子视图切换：监控指标 / 服务日志 */}
+        {detail?.category === "service" && (
+          <div className="flex items-center gap-5 border-b border-[#ededed] bg-[#fafafa] px-6">
+            {(["metrics", "logs"] as const).map((tab) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`relative py-2.5 text-[13px] transition-colors ${
+                    active
+                      ? "font-semibold text-[#111111]"
+                      : "text-[#525252] hover:text-[#111111]"
+                  }`}
+                >
+                  {t(`drawer.tab.${tab}`)}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[#111111]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* 内容区 */}
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
           {loading && !detail ? (
             <div className="py-16 text-center text-sm text-[#525252]">{t("drawer.loading")}</div>
+          ) : detail && detail.category === "service" && activeTab === "logs" ? (
+            <ServiceLogsPanel assetId={detail.id} timeRange={timeRange} />
           ) : detail ? (
             <>
               {/* 元数据细线网格 */}
