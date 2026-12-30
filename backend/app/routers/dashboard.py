@@ -93,6 +93,7 @@ def _serialize_asset(
         "target": asset.target,
         "labels": asset.labels,
         "collector_type": asset.collector_type,
+        "agent_version": asset.agent_version or "",
         "source": asset.source,
         "status": asset.status,
         "has_replication": has_replication,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import re
 from dataclasses import dataclass
@@ -294,12 +295,21 @@ class NodeExporterCollector:
 
         now = utcnow()
         records: List[MetricRecord] = []
+        sem = asyncio.Semaphore(16)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
-            for asset in assets:
-                try:
-                    resp = await client.get(asset.target)
-                    resp.raise_for_status()
-                    extracted = self.extract_metrics(asset.asset_key, resp.text, collected_at=now)
+            async def _scrape_one(asset: Asset) -> Tuple[Asset, Optional[str], Optional[str]]:
+                async with sem:
+                    try:
+                        resp = await client.get(asset.target)
+                        resp.raise_for_status()
+                        return asset, resp.text, None
+                    except Exception as exc:
+                        return asset, None, str(exc)[:300]
+
+            outcomes = await asyncio.gather(*(_scrape_one(a) for a in assets))
+            for asset, body, err_msg in outcomes:
+                if body is not None:
+                    extracted = self.extract_metrics(asset.asset_key, body, collected_at=now)
                     asset.last_seen_at = now
                     self._diagnostics[asset.asset_key] = {}
                     vals = {m[0]: m[1] for m in extracted}
@@ -314,9 +324,9 @@ class NodeExporterCollector:
                                 collected_at=now,
                             )
                         )
-                except Exception as exc:
+                else:
                     asset.status = "down"
-                    self._diagnostics[asset.asset_key] = {"last_error": str(exc)[:300]}
+                    self._diagnostics[asset.asset_key] = {"last_error": err_msg or "Scrape failed"}
                     records.append(
                         MetricRecord(
                             asset_id=asset.id,

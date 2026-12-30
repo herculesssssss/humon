@@ -20,7 +20,7 @@
     <img src="https://img.shields.io/badge/Backend-FastAPI_%7C_Python_3.12-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
     <img src="https://img.shields.io/badge/Agent-Go_1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Agent" />
     <img src="https://img.shields.io/badge/Frontend-React_%7C_TypeScript_%7C_Tailwind-111111?style=flat-square&logo=react&logoColor=61DAFB" alt="React" />
-    <img src="https://img.shields.io/badge/Storage-SQLite_WAL-3ECF8E?style=flat-square&logo=sqlite&logoColor=111111" alt="SQLite WAL" />
+    <img src="https://img.shields.io/badge/Storage-SQLite_WAL_%2B_VictoriaMetrics-3ECF8E?style=flat-square&logo=sqlite&logoColor=111111" alt="SQLite + VictoriaMetrics" />
     <img src="https://img.shields.io/badge/Deploy-Docker_Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
   </p>
 </div>
@@ -83,6 +83,7 @@
   - **HTTP/TCP Blackbox Probes**: rolling P50/P95 latency, error rate, HTTP status code, and **HTTPS SSL certificate expiry days**.
   - **Spring Boot Actuator**: scrapes `/actuator/prometheus` for JVM heap %, GC pause time, live threads, and HTTP throughput/5xx rates.
   - **Local Service Log Tailer**: `humon-agent` tails host log files (handling `logrotate` & `copytruncate`), automatically merges **Java multi-line stack traces**, and pushes to SQLite with per-asset ring-buffer protection.
+- **Hybrid Storage (SQLite WAL + VictoriaMetrics)**: Metadata, alert states, ring-buffered logs, and an `O(1)` latest-metrics snapshot table live in SQLite WAL, while high-compression time-series history plugs directly into **VictoriaMetrics** (`HUMON_METRIC_STORE=victoriametrics`, 30d+ retention in Docker Compose) or falls back to zero-dependency SQLite for local development.
 - **Alerting & Ops Workflow**: Debounce (`for_count`), cooldown, grouped notifications, recovery notices with asset deep links, **Maintenance Windows**, **WeCom / DingTalk / Feishu / Generic Webhook**, online `config.yaml` hot-reload (`⌘K` or runtime badge), login rate limiting, in-app password change, and bilingual UI (`中文` / `EN`).
 
 ---

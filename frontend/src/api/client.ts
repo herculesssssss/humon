@@ -29,6 +29,7 @@ export interface AssetItem {
   target: string;
   labels: Record<string, string>;
   collector_type: string;
+  agent_version?: string;
   source: string;
   status: "healthy" | "warning" | "critical" | "down";
   has_replication?: boolean;

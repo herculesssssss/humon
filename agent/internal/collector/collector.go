@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"runtime"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ type Payload struct {
 	AssetType       string            `json:"asset_type"`
 	Target          string            `json:"target"`
 	Labels          map[string]string `json:"labels"`
+	AgentVersion    string            `json:"agent_version,omitempty"`
 	IntervalSeconds int               `json:"interval_seconds"`
 	CollectedAt     string            `json:"collected_at"`
 	Metrics         []MetricItem      `json:"metrics"`
@@ -303,26 +305,48 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 		}
 	}
 
-	// 关键进程存活监控（匹配进程名或命令行关键词）
+	// 关键进程存活监控：支持纯进程名（nginx）或 alias=cmdline_keyword（wy-charge=/data/ecp3-dev/wy-charge），自动排除 Agent 自身进程
 	if len(c.watchProcs) > 0 {
-		procCounts := make(map[string]int, len(c.watchProcs))
+		type procSpec struct {
+			alias  string
+			needle string
+		}
+		specs := make([]procSpec, 0, len(c.watchProcs))
+		for _, raw := range c.watchProcs {
+			alias := raw
+			needle := raw
+			if idx := strings.Index(raw, "="); idx > 0 {
+				left := strings.TrimSpace(raw[:idx])
+				right := strings.TrimSpace(raw[idx+1:])
+				if left != "" && right != "" {
+					alias = left
+					needle = right
+				}
+			}
+			specs = append(specs, procSpec{alias: alias, needle: strings.ToLower(needle)})
+		}
+
+		selfPID := int32(os.Getpid())
+		procCounts := make(map[string]int, len(specs))
 		if procs, err := process.ProcessesWithContext(ctx); err == nil {
 			for _, p := range procs {
+				if p.Pid == selfPID {
+					continue
+				}
 				pName, _ := p.NameWithContext(ctx)
 				pCmd, _ := p.CmdlineWithContext(ctx)
 				lowerName := strings.ToLower(pName)
 				lowerCmd := strings.ToLower(pCmd)
-				for _, target := range c.watchProcs {
-					needle := strings.ToLower(target)
-					if lowerName == needle || strings.Contains(lowerName, needle) || strings.Contains(lowerCmd, needle) {
-						procCounts[target]++
+				for _, sp := range specs {
+					if lowerName == sp.needle || strings.Contains(lowerName, sp.needle) || strings.Contains(lowerCmd, sp.needle) {
+						procCounts[sp.alias]++
 					}
 				}
 			}
 		}
 		allUp := 1.0
-		for _, target := range c.watchProcs {
-			cnt := procCounts[target]
+		for _, sp := range specs {
+			cnt := procCounts[sp.alias]
 			upVal := 0.0
 			if cnt > 0 {
 				upVal = 1.0
@@ -330,8 +354,8 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 				allUp = 0.0
 			}
 			metrics = append(metrics,
-				MetricItem{Name: fmt.Sprintf("infra.proc.up[%s]", target), Value: upVal, Unit: ""},
-				MetricItem{Name: fmt.Sprintf("infra.proc.count[%s]", target), Value: float64(cnt), Unit: ""},
+				MetricItem{Name: fmt.Sprintf("infra.proc.up[%s]", sp.alias), Value: upVal, Unit: ""},
+				MetricItem{Name: fmt.Sprintf("infra.proc.count[%s]", sp.alias), Value: float64(cnt), Unit: ""},
 			)
 		}
 		metrics = append(metrics, MetricItem{Name: "infra.proc.up", Value: allUp, Unit: ""})

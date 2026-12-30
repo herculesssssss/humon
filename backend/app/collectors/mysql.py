@@ -677,13 +677,27 @@ class MySQLExporterCollector:
 
         now = utcnow()
         records: List[MetricRecord] = []
+        sem = asyncio.Semaphore(16)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
-            for asset in assets:
+            async def _scrape_one(asset: Asset) -> Tuple[Asset, Optional[str], Optional[str]]:
                 scrape_url = self._scrape_urls.get(asset.asset_key) or asset.target
-                try:
-                    resp = await client.get(scrape_url)
-                    resp.raise_for_status()
-                    extracted = self.extract_metrics(asset.asset_key, resp.text, collected_at=now)
+                async with sem:
+                    try:
+                        resp = await client.get(scrape_url)
+                        resp.raise_for_status()
+                        return asset, resp.text, None
+                    except Exception as exc:
+                        logger.warning(
+                            "[Humon] mysqld_exporter scrape failed for %s: %s",
+                            asset.asset_key,
+                            exc,
+                        )
+                        return asset, None, str(exc)[:300]
+
+            outcomes = await asyncio.gather(*(_scrape_one(a) for a in assets))
+            for asset, body, err_msg in outcomes:
+                if body is not None:
+                    extracted = self.extract_metrics(asset.asset_key, body, collected_at=now)
                     asset.last_seen_at = now
                     vals = {m[0]: m[1] for m in extracted}
                     asset.status = derive_asset_status(asset.category, vals)
@@ -697,10 +711,9 @@ class MySQLExporterCollector:
                                 collected_at=now,
                             )
                         )
-                except Exception as exc:
-                    logger.warning("[Humon] mysqld_exporter scrape failed for %s: %s", asset.asset_key, exc)
+                else:
                     asset.status = "down"
-                    self._diagnostics[asset.asset_key] = {"last_error": str(exc)[:300]}
+                    self._diagnostics[asset.asset_key] = {"last_error": err_msg or "Scrape failed"}
                     records.append(
                         MetricRecord(
                             asset_id=asset.id,

@@ -1,0 +1,26 @@
+# Humon Agent 宿主机服务监控清单示例（例如放置于 /etc/humon-agent/services.yaml）
+# 通过 HUMON_SERVICES_FILE=/etc/humon-agent/services.yaml 启用，支持修改文件后自动热重载。
+# 双节点同名服务（如 10.1.60.13 与 10.1.60.15 上的 arrangework）会自动按节点 IP 区分。
+
+services:
+  - name: arrangework
+    port: 9087
+    match: /data/ecp3-dev/arrangework
+    log: /data/ecp3-dev/arrangework/logs/app.log
+    runtime: java
+
+  - name: wy-charge
+    port: 8092
+    match: /data/ecp3-dev/wy-charge
+    log: /data/ecp3-dev/wy-charge/logs/app.log
+    runtime: java
+
+  - name: platform
+    port: 9081
+    health_url: http://127.0.0.1:9081/actuator/health
+    match: /data/ecp3-dev/platform
+    runtime: java
+
+  - name: nginx
+    port: 80
+    runtime: nginx

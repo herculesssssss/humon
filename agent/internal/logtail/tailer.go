@@ -58,6 +58,19 @@ func normalizeLevel(raw string) string {
 	}
 }
 
+func levelRank(level string) int {
+	switch normalizeLevel(level) {
+	case "ERROR":
+		return 3
+	case "WARN":
+		return 2
+	case "INFO":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func parseTimestamp(raw string) time.Time {
 	normalized := strings.Replace(strings.TrimSpace(raw), ",", ".", 1)
 	layouts := []string{
@@ -118,14 +131,17 @@ func ParseLine(line, source string) (bool, LogEntry) {
 	}
 }
 
-// FileTailer 追踪单个本地日志文件，支持 logrotate 轮转、截断检测与 Java 多行异常堆栈合并。
+// FileTailer 追踪单个本地日志文件，支持 logrotate 轮转、截断检测、重启位点续读与 Java 多行异常堆栈合并。
 type FileTailer struct {
 	assetKey      string
 	filePath      string
 	sourceName    string
 	fromBeginning bool
+	minLevelRank  int
 	flushAfter    time.Duration
 
+	hasSavedCP  bool
+	savedCP     FileCheckpoint
 	file        *os.File
 	fileInfo    os.FileInfo
 	offset      int64
@@ -143,8 +159,37 @@ func NewFileTailer(assetKey, filePath string, fromBeginning bool) *FileTailer {
 		filePath:      filePath,
 		sourceName:    filepath.Base(filePath),
 		fromBeginning: fromBeginning,
+		minLevelRank:  0,
 		flushAfter:    1 * time.Second,
 	}
+}
+
+func (t *FileTailer) SetMinLevel(level string) {
+	raw := strings.ToUpper(strings.TrimSpace(level))
+	if raw == "" || raw == "ALL" || raw == "DEBUG" || raw == "TRACE" {
+		t.minLevelRank = 0
+		return
+	}
+	t.minLevelRank = levelRank(raw)
+}
+
+func (t *FileTailer) SetCheckpoint(cp FileCheckpoint) {
+	t.savedCP = cp
+	t.hasSavedCP = true
+}
+
+func (t *FileTailer) Checkpoint() (FileCheckpoint, bool) {
+	if !t.initialized {
+		return FileCheckpoint{}, false
+	}
+	return FileCheckpoint{
+		Inode:  fileInode(t.fileInfo),
+		Offset: t.offset,
+	}, true
+}
+
+func (t *FileTailer) shouldEmit(entry LogEntry) bool {
+	return levelRank(entry.Level) >= t.minLevelRank
 }
 
 func (t *FileTailer) AssetKey() string { return t.assetKey }
@@ -184,10 +229,24 @@ func (t *FileTailer) ensureOpen() error {
 	if err != nil {
 		return err
 	}
-	if !t.initialized && !t.fromBeginning {
-		// 首次启动默认从文件末尾开始 tail，避免把几个 GB 历史旧日志一次性灌进服务端
-		if endPos, seekErr := f.Seek(0, io.SeekEnd); seekErr == nil {
-			t.offset = endPos
+	if !t.initialized {
+		curInode := fileInode(stat)
+		if t.hasSavedCP && t.savedCP.Offset >= 0 {
+			// 重启续读：同一 inode 且未截断则精准回到上次字节偏移；若已轮转或截断则从 0 续读防止漏日志
+			if (t.savedCP.Inode == 0 || curInode == 0 || t.savedCP.Inode == curInode) && t.savedCP.Offset <= stat.Size() {
+				if pos, seekErr := f.Seek(t.savedCP.Offset, io.SeekStart); seekErr == nil {
+					t.offset = pos
+				}
+			} else {
+				t.offset = 0
+			}
+		} else if !t.fromBeginning {
+			// 首次启动默认从文件末尾开始 tail，避免把几个 GB 历史旧日志一次性灌进服务端
+			if endPos, seekErr := f.Seek(0, io.SeekEnd); seekErr == nil {
+				t.offset = endPos
+			}
+		} else {
+			t.offset = 0
 		}
 	} else {
 		t.offset = 0
@@ -239,7 +298,9 @@ func (t *FileTailer) Poll(now time.Time) []LogEntry {
 				isStart, entry := ParseLine(trimmed, t.sourceName)
 				if isStart {
 					if t.pending != nil {
-						ready = append(ready, *t.pending)
+						if t.shouldEmit(*t.pending) {
+							ready = append(ready, *t.pending)
+						}
 					}
 					copied := entry
 					t.pending = &copied
@@ -268,7 +329,9 @@ func (t *FileTailer) Poll(now time.Time) []LogEntry {
 
 	// 若当前缓存条超过 flushAfter 没有新堆栈行追加，则立即落袋推送（防最后一条异常卡住）
 	if t.pending != nil && now.Sub(t.pendingAt) >= t.flushAfter {
-		ready = append(ready, *t.pending)
+		if t.shouldEmit(*t.pending) {
+			ready = append(ready, *t.pending)
+		}
 		t.pending = nil
 		t.pendingLines = 0
 	}
@@ -281,7 +344,10 @@ func (t *FileTailer) Flush() []LogEntry {
 	if t.pending == nil {
 		return nil
 	}
-	out := []LogEntry{*t.pending}
+	var out []LogEntry
+	if t.shouldEmit(*t.pending) {
+		out = []LogEntry{*t.pending}
+	}
 	t.pending = nil
 	t.pendingLines = 0
 	return out

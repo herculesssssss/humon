@@ -8,10 +8,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 import yaml
 
@@ -22,7 +23,8 @@ from app.collectors.node_exporter import NodeExporterCollector
 from app.collectors.probe import ProbeCollector, SpringActuatorCollector
 from app.collectors.redis_collector import RedisCollector
 from app.config import Settings, load_yaml_config
-from app.db import Base, create_db_engine, create_session_factory
+from app.db import Base, create_db_engine, create_session_factory, run_sqlite_maintenance
+from app.migrations import run_schema_migrations
 from app.models import AlertRule, User, utcnow
 from app.routers import alerts as alerts_router
 from app.routers import auth as auth_router
@@ -33,7 +35,8 @@ from app.services.config_sync import sync_declarative_config
 from app.services.logs import prune_logs_older_than
 from app.services.watchdog import check_agent_heartbeats
 from app.services.wecom import WeComNotifier
-from app.store.sqlite_store import SQLiteMetricStore
+from app.store.sqlite_store import SQLiteMetricStore, backfill_latest_metrics_if_empty
+from app.store.victoriametrics_store import VictoriaMetricsStore
 
 logger = logging.getLogger("humon")
 
@@ -66,6 +69,16 @@ DEFAULT_DEMO_RULES: List[Dict[str, Any]] = [
         "operator": "==",
         "threshold": 0.0,
         "for_count": 1,
+        "cooldown_seconds": 300,
+    },
+    {
+        "name": "Service Down (Prod)",
+        "severity": "critical",
+        "selector": {"env": "prod", "category": "service"},
+        "metric_name": "http.up",
+        "operator": "==",
+        "threshold": 0.0,
+        "for_count": 2,
         "cooldown_seconds": 300,
     },
     {
@@ -133,6 +146,7 @@ def create_app(
     settings: Optional[Settings] = None,
     enable_scheduler: bool = True,
     wecom_notifier: Optional[WeComNotifier] = None,
+    metric_store_override: Optional[Any] = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     yaml_data = load_yaml_config(cfg.config_path)
@@ -140,8 +154,14 @@ def create_app(
 
     engine = create_db_engine(cfg.database_url)
     Base.metadata.create_all(bind=engine)
+    run_schema_migrations(engine)
     session_factory = create_session_factory(engine)
-    metric_store = SQLiteMetricStore()
+    if metric_store_override is not None:
+        metric_store: Any = metric_store_override
+    elif cfg.metric_store == "victoriametrics":
+        metric_store = VictoriaMetricsStore(base_url=cfg.vm_url)
+    else:
+        metric_store = SQLiteMetricStore()
     mock_collector = MockCollector()
     node_exporter_collector = NodeExporterCollector()
     mysql_collector = MySQLCollector.from_yaml(yaml_data)
@@ -149,15 +169,23 @@ def create_app(
     redis_collector = RedisCollector.from_yaml(yaml_data)
     probe_collector = ProbeCollector.from_yaml(yaml_data)
     spring_actuator_collector = SpringActuatorCollector.from_yaml(yaml_data)
-    notifier = wecom_notifier or WeComNotifier()
+    notifier = wecom_notifier or WeComNotifier(timezone_name=cfg.timezone)
     alert_engine = AlertEngine(
         notifier=notifier,
         public_base_url=cfg.public_base_url,
         default_group_window_seconds=cfg.group_window_seconds,
     )
+    started_at = utcnow()
+    scheduler_state: Dict[str, Any] = {
+        "enabled": enable_scheduler,
+        "started_at": started_at,
+        "last_tick_at": started_at,
+        "last_error": "",
+    }
 
     with session_factory() as db:
         generated_pwd = ensure_admin_user(db, cfg)
+        backfill_latest_metrics_if_empty(db)
         sync_declarative_config(db, yaml_data)
         if cfg.collector_mode in ("mock", "hybrid"):
             ensure_default_rules(db)
@@ -189,9 +217,13 @@ def create_app(
                         cutoff = utcnow() - dt.timedelta(days=cfg.retention_days)
                         metric_store.prune_older_than(db, cutoff)
                         prune_logs_older_than(db, cutoff)
+                        run_sqlite_maintenance(engine)
+                scheduler_state["last_tick_at"] = utcnow()
+                scheduler_state["last_error"] = ""
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                scheduler_state["last_error"] = str(exc)[:300]
                 logger.exception("[Humon] Background loop error: %s", exc)
 
     @asynccontextmanager
@@ -206,6 +238,8 @@ def create_app(
                     await task
                 except asyncio.CancelledError:
                     pass
+            if hasattr(metric_store, "close"):
+                metric_store.close()
             engine.dispose()
 
     app = FastAPI(
@@ -227,6 +261,7 @@ def create_app(
     app.state.spring_actuator_collector = spring_actuator_collector
     app.state.wecom_notifier = notifier
     app.state.alert_engine = alert_engine
+    app.state.scheduler_state = scheduler_state
 
     app.add_middleware(
         CORSMiddleware,
@@ -237,11 +272,52 @@ def create_app(
     )
 
     @app.get("/api/health", tags=["system"])
-    def health() -> Dict[str, Any]:
+    def health(response: Response) -> Dict[str, Any]:
+        # 1. 数据库探活（真实执行 SELECT 1）
+        db_ok = True
+        db_error = ""
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except Exception as exc:
+            db_ok = False
+            db_error = str(exc)[:200]
+
+        # 2. 时序存储探活（SQLite / VictoriaMetrics）
+        store_health = (
+            metric_store.health_check()
+            if hasattr(metric_store, "health_check")
+            else {"backend": cfg.metric_store, "ok": True}
+        )
+
+        # 3. 后台采集循环心跳检查（防协程假死静默失明）
+        now = utcnow()
+        last_tick: dt.datetime = scheduler_state["last_tick_at"]
+        stale_threshold = max(60, cfg.collect_interval_seconds * 4)
+        tick_age_s = max(0.0, (now - last_tick).total_seconds())
+        scheduler_ok = (not scheduler_state["enabled"]) or (tick_age_s <= stale_threshold)
+
+        overall_status = "ok"
+        if not db_ok or not scheduler_ok:
+            overall_status = "unhealthy"
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        elif not store_health.get("ok", True):
+            overall_status = "degraded"
+
         return {
-            "status": "ok",
+            "status": overall_status,
             "app": cfg.app_name,
             "collector_mode": cfg.collector_mode,
+            "timezone": cfg.timezone,
+            "db": {"ok": db_ok, **({"error": db_error} if db_error else {})},
+            "metric_store": store_health,
+            "scheduler": {
+                "enabled": scheduler_state["enabled"],
+                "ok": scheduler_ok,
+                "last_tick_age_s": round(tick_age_s, 1),
+                "stale_threshold_s": stale_threshold,
+                **({"last_error": scheduler_state["last_error"]} if scheduler_state["last_error"] else {}),
+            },
         }
 
     @app.post("/api/system/reload", tags=["system"])
@@ -264,6 +340,8 @@ def create_app(
             )
 
         cfg.apply_yaml_overrides(fresh_yaml)
+        if hasattr(notifier, "set_timezone"):
+            notifier.set_timezone(cfg.timezone)
         stats = sync_declarative_config(db, fresh_yaml)
         mysql_collector.reload_from_yaml(fresh_yaml)
         mysqld_exporter_collector.reload_from_yaml(fresh_yaml)
@@ -281,18 +359,26 @@ def create_app(
     app.include_router(dashboard_router.router)
     app.include_router(alerts_router.router)
 
-    # 生产容器模式下支持托管构建后的静态前端 SPA
+    # 生产容器模式下支持托管构建后的静态前端 SPA（严格防路径穿越且不吞掉 /api/* 404）
     if cfg.static_dir and Path(cfg.static_dir).is_dir():
-        static_path = Path(cfg.static_dir)
+        static_path = Path(cfg.static_dir).resolve()
         assets_dir = static_path / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
-            candidate = static_path / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(str(candidate))
+            clean = full_path.lstrip("/")
+            if clean == "api" or clean.startswith("api/"):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            if clean:
+                candidate = (static_path / clean).resolve()
+                try:
+                    candidate.relative_to(static_path)
+                except ValueError:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
             return FileResponse(str(static_path / "index.html"))
 
     return app

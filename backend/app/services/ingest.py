@@ -49,6 +49,7 @@ def ingest_agent_payload(
             name=payload.name or payload.asset_key,
             target=payload.target,
             collector_type="humon_agent",
+            agent_version=(payload.agent_version or "").strip(),
             heartbeat_timeout_seconds=timeout_seconds,
             status="healthy",
             source="agent",
@@ -66,6 +67,8 @@ def ingest_agent_payload(
         if payload.target:
             asset.target = payload.target
         asset.collector_type = "humon_agent"
+        if payload.agent_version:
+            asset.agent_version = payload.agent_version.strip()
         asset.heartbeat_timeout_seconds = timeout_seconds
         asset.last_seen_at = now
         if payload.labels:

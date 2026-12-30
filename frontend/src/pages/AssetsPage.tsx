@@ -287,8 +287,13 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                         {a.env}
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-3">
-                        <span className="rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs font-medium text-[#262626]">
-                          {a.collector_type}
+                        <span className="inline-flex items-center gap-1 rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs font-medium text-[#262626]">
+                          <span>{a.collector_type}</span>
+                          {a.agent_version && (
+                            <span className="font-mono text-[11px] font-normal text-[#6b7280]">
+                              v{a.agent_version}
+                            </span>
+                          )}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-2.5 py-3">
@@ -358,19 +363,37 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                           </>
                         );
                       })()}
-                      {category === "service" && (
-                        <>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["http.req.rate"]?.value, " /s")}
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["http.latency.p95_ms"]?.value, " ms")}
-                          </td>
-                          <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
-                            {fmtNum(a.metrics["http.error.rate_pct"]?.value, "%")}
-                          </td>
-                        </>
-                      )}
+                      {category === "service" && (() => {
+                        const reqRate = a.metrics["http.req.rate"]?.value;
+                        const procMem = a.metrics["service.proc.mem_mb"]?.value;
+                        const procCpu = a.metrics["service.proc.cpu_pct"]?.value;
+                        const firstColTitle =
+                          reqRate === undefined && (procMem !== undefined || procCpu !== undefined)
+                            ? `CPU ${fmtNum(procCpu, "%")} · Mem ${fmtNum(procMem, " MB")}`
+                            : undefined;
+                        return (
+                          <>
+                            <td
+                              className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]"
+                              title={firstColTitle}
+                            >
+                              {reqRate !== undefined
+                                ? fmtNum(reqRate, " /s")
+                                : procMem !== undefined
+                                ? fmtNum(procMem, " MB")
+                                : procCpu !== undefined
+                                ? fmtNum(procCpu, "%")
+                                : "—"}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {fmtNum(a.metrics["http.latency.p95_ms"]?.value, " ms")}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-3 font-medium tabular-nums text-[#111111]">
+                              {fmtNum(a.metrics["http.error.rate_pct"]?.value, "%")}
+                            </td>
+                          </>
+                        );
+                      })()}
                       <td className="px-3.5 py-3">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1 whitespace-nowrap">

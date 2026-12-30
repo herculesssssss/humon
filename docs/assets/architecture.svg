@@ -44,16 +44,16 @@
 
   <!-- 顶部标题与图例栏 -->
   <g transform="translate(32, 22)">
-    <!-- Humon Mini Logo -->
-    <rect width="26" height="26" rx="6" fill="#171717" />
-    <rect x="6" y="6.5" width="3.2" height="13" rx="1" fill="#ffffff" />
-    <rect x="9.2" y="11.5" width="7.4" height="2.6" fill="#ffffff" fill-opacity="0.9" />
-    <rect x="16.6" y="11.5" width="3.2" height="8" rx="1" fill="#ffffff" />
-    <rect x="16.6" y="6.5" width="3.2" height="3.5" rx="1" fill="#3ecf8e" />
+    <!-- Humon Mini Logo（无缝闭合路径） -->
+    <g transform="scale(0.203125)">
+      <rect x="2" y="2" width="124" height="124" rx="28" fill="#17181a" />
+      <path d="M35 30H43A5 5 0 0 1 48 35V56H93A5 5 0 0 1 98 61V93A5 5 0 0 1 93 98H85A5 5 0 0 1 80 93V72H48V93A5 5 0 0 1 43 98H35A5 5 0 0 1 30 93V35A5 5 0 0 1 35 30Z" fill="#ffffff" />
+      <rect x="80" y="30" width="18" height="18" rx="5" fill="#3ecf8e" />
+    </g>
 
     <text x="36" y="18" class="font-sans" font-size="14" font-weight="700" fill="#111111" letter-spacing="-0.01em">Humon 系统架构</text>
-    <rect x="166" y="3" width="236" height="20" rx="10" fill="#f4f4f5" stroke="#e4e4e7" />
-    <text x="284" y="16.5" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="500" fill="#52525b">单容器服务端 · 零依赖 Go Agent · SQLite WAL</text>
+    <rect x="166" y="3" width="296" height="20" rx="10" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="314" y="16.5" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="500" fill="#52525b">FastAPI 服务端 · Go Agent · SQLite + VictoriaMetrics</text>
   </g>
 
   <!-- 右上角图例 -->
@@ -179,8 +179,8 @@
       <text x="46" y="29" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">SQLite WAL 存储</text>
 
       <rect x="12" y="50" width="156" height="38" rx="6" fill="#fafafa" stroke="#ededed" />
-      <text x="20" y="66" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">MetricSamples</text>
-      <text x="20" y="81" class="font-sans" font-size="10.5" fill="#71717a">时序索引 · 默认保留 7 天</text>
+      <text x="20" y="66" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">LatestSnapshot</text>
+      <text x="20" y="81" class="font-sans" font-size="10.5" fill="#71717a">元数据 · 毫秒级最新值</text>
 
       <rect x="12" y="96" width="156" height="46" rx="6" fill="#fafafa" stroke="#ededed" />
       <text x="20" y="112" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">LogEntries</text>
@@ -227,21 +227,19 @@
   <!-- ===================== 列 3：响应与消费层 ===================== -->
   <text x="908" y="86" class="font-sans sec-label">03  告警、排障与扩展 · OUTPUTS</text>
 
-  <!-- Card 1: 存储演进层（对齐 SQLite WAL） -->
+  <!-- Card 1: VictoriaMetrics 时序存储（对齐 SQLite WAL） -->
   <g transform="translate(908, 100)" filter="url(#card-shadow)">
-    <rect width="260" height="106" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-dasharray="5 3" />
-    <rect x="14" y="14" width="30" height="30" rx="7" fill="#f4f4f5" />
-    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#52525b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="M10 9H8" />
-      <path d="M16 13H8" />
-      <path d="M16 17H8" />
+    <rect width="260" height="106" rx="10" fill="#ffffff" stroke="#bbf7d0" stroke-width="1.3" />
+    <rect x="14" y="14" width="30" height="30" rx="7" fill="#ecfdf5" stroke="#a7f3d0" />
+    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
     </g>
-    <text x="54" y="27" class="font-sans card-title">可插拔存储演进</text>
-    <text x="54" y="45" class="font-mono" font-size="10.5" fill="#71717a">MetricStore 抽象接口</text>
-    <text x="14" y="72" class="font-sans card-sub">中小规模零依赖 SQLite WAL</text>
-    <text x="14" y="90" class="font-sans card-sub" fill="#71717a">大规模可平滑演进 VM / PostgreSQL</text>
+    <text x="54" y="27" class="font-sans card-title">VictoriaMetrics TSDB</text>
+    <text x="54" y="45" class="font-mono" font-size="10.5" fill="#16a34a">:8428 · 时序指标存储</text>
+    <text x="14" y="72" class="font-sans card-sub">高压缩比 · 30d+ 留存 · 服务端降采样</text>
+    <text x="14" y="90" class="font-sans card-sub" fill="#71717a">也支持切回纯 SQLite 零依赖单容器</text>
   </g>
 
   <!-- Card 2: 多渠道通知（对齐 Alert Engine） -->
@@ -301,10 +299,10 @@
   <rect x="334" y="294" width="52" height="18" rx="9" fill="#f4f4f5" stroke="#e4e4e7" />
   <text x="360" y="306.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#52525b">Pull / 15s</text>
 
-  <!-- 3. SQLite WAL -> 存储演进 (浅点线) -->
-  <path d="M 804 180 C 854 180, 858 153, 904 153" fill="none" stroke="#a1a1aa" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#arrow-muted)" />
-  <rect x="826" y="139" width="60" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7" />
-  <text x="856" y="151.5" text-anchor="middle" class="font-sans" font-size="9.5" fill="#71717a">可选扩展</text>
+  <!-- 3. Humon Server -> VictoriaMetrics TSDB (实线翡翠绿) -->
+  <path d="M 804 180 C 854 180, 858 153, 904 153" fill="none" stroke="#10b981" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+  <rect x="822" y="139" width="68" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" />
+  <text x="856" y="151.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#047857">Import/Prom</text>
 
   <!-- 4. Alert Engine -> 多渠道通知 (实线深炭) -->
   <path d="M 804 363 C 854 363, 858 302, 904 302" fill="none" stroke="#171717" stroke-width="2" marker-end="url(#arrow-dark)" />

@@ -14,10 +14,12 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
   const [serverUrl, setServerUrl] = useState(defaultOrigin);
   const [envCode, setEnvCode] = useState("prod");
   const [labelsText, setLabelsText] = useState("role=api,zone=az-a");
+  const [watchServicesText, setWatchServicesText] = useState("");
   const [watchProcsText, setWatchProcsText] = useState("");
   const [logSourcesText, setLogSourcesText] = useState("");
+  const [logMinLevel, setLogMinLevel] = useState<"DEBUG" | "WARN" | "ERROR">("DEBUG");
   const [runMode, setRunMode] = useState<"systemd" | "foreground">("systemd");
-  const [copiedBlock, setCopiedBlock] = useState<"build" | "run" | null>(null);
+  const [copiedBlock, setCopiedBlock] = useState<"build" | "run" | "yaml" | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -38,9 +40,25 @@ export const AgentGuideModal: React.FC<AgentGuideModalProps> = ({ open, onClose 
     `HUMON_TOKEN=<YOUR_AGENT_TOKEN>`,
     `HUMON_ENV=${envCode.trim() || "prod"}`,
     labelsText.trim() ? `HUMON_LABELS=${labelsText.trim()}` : null,
+    watchServicesText.trim() ? `HUMON_WATCH_SERVICES=${watchServicesText.trim()}` : null,
     watchProcsText.trim() ? `HUMON_WATCH_PROCS=${watchProcsText.trim()}` : null,
     logSourcesText.trim() ? `HUMON_LOG_SOURCES=${logSourcesText.trim()}` : null,
+    (logSourcesText.trim() || watchServicesText.includes(":/")) && logMinLevel !== "DEBUG"
+      ? `HUMON_LOG_MIN_LEVEL=${logMinLevel}`
+      : null,
+    (logSourcesText.trim() || watchServicesText.includes(":/")) && runMode === "systemd"
+      ? `HUMON_STATE_FILE=/var/lib/humon-agent/offsets.json`
+      : null,
   ].filter(Boolean) as string[];
+
+  const servicesYamlSample = `services:
+  - name: arrangework
+    port: 9087
+    match: /data/ecp3-dev/arrangework
+    log: /data/ecp3-dev/arrangework/logs/app.log
+  - name: wy-charge
+    port: 8092
+    match: /data/ecp3-dev/wy-charge`;
 
   const foregroundCmd = [...envLines.map((l) => `${l} \\`), `./humon-agent-linux-amd64`].join("\n");
 
@@ -71,7 +89,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
 
   const runCmd = runMode === "systemd" ? systemdCmd : foregroundCmd;
 
-  const handleCopy = async (kind: "build" | "run", text: string) => {
+  const handleCopy = async (kind: "build" | "run" | "yaml", text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedBlock(kind);
@@ -144,6 +162,17 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-medium text-[#262626]">
+                {t("agentGuide.watchServices")}
+              </label>
+              <input
+                value={watchServicesText}
+                onChange={(e) => setWatchServicesText(e.target.value)}
+                placeholder="arrangework:9087,wy-charge:8092:/data/ecp3-dev/wy-charge/logs/app.log"
+                className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
+              />
+            </div>
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[#262626]">
                 {t("agentGuide.watchProcs")}
@@ -151,14 +180,30 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
               <input
                 value={watchProcsText}
                 onChange={(e) => setWatchProcsText(e.target.value)}
-                placeholder="java,nginx,mysqld"
+                placeholder="nginx,wy-charge=/data/ecp3-dev/wy-charge"
                 className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#262626]">
-                {t("agentGuide.logSources")}
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-[#262626]">
+                  {t("agentGuide.logSources")}
+                </label>
+                {logSourcesText.trim() && (
+                  <select
+                    value={logMinLevel}
+                    onChange={(e) =>
+                      setLogMinLevel(e.target.value as "DEBUG" | "WARN" | "ERROR")
+                    }
+                    className="rounded-[4px] border border-[#dfdfdf] bg-[#fafafa] px-1.5 py-0.5 text-[11px] text-[#262626] focus:border-[#111111] focus:outline-none"
+                    aria-label="Minimum log level"
+                  >
+                    <option value="DEBUG">ALL</option>
+                    <option value="WARN">WARN+</option>
+                    <option value="ERROR">ERROR</option>
+                  </select>
+                )}
+              </div>
               <input
                 value={logSourcesText}
                 onChange={(e) => setLogSourcesText(e.target.value)}
@@ -248,6 +293,37 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
             </div>
             <p className="text-xs text-[#6b7280]">{t("agentGuide.tokenHint")}</p>
           </div>
+
+          <details className="rounded-[8px] border border-[#ededed] bg-[#fafafa] px-3.5 py-2.5 text-xs text-[#525252]">
+            <summary className="cursor-pointer select-none font-medium text-[#262626]">
+              {t("agentGuide.servicesYaml")}
+            </summary>
+            <div className="mt-2.5 overflow-hidden rounded-[6px] border border-[#dfdfdf] bg-[#1c1c1c] text-white">
+              <div className="flex items-center justify-between border-b border-[#2e2e2e] px-3 py-1.5 text-[11px] text-[#b2b2b2]">
+                <span className="font-mono">HUMON_SERVICES_FILE=/etc/humon-agent/services.yaml</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy("yaml", servicesYamlSample)}
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-[#3a3a3a] bg-[#262626] px-2 py-0.5 text-[11px] text-white hover:border-[#737373]"
+                >
+                  {copiedBlock === "yaml" ? (
+                    <>
+                      <Check className="h-3 w-3 text-[#3ecf8e]" />
+                      {t("agentGuide.copied")}
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      {t("agentGuide.copy")}
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-[#e5e5e5]">
+                {servicesYamlSample}
+              </pre>
+            </div>
+          </details>
         </div>
       </div>
     </div>

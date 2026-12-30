@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -36,9 +36,19 @@ def create_db_engine(database_url: str) -> Engine:
             cursor.execute("PRAGMA synchronous=NORMAL;")
             cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA busy_timeout=5000;")
+            cursor.execute("PRAGMA auto_vacuum=INCREMENTAL;")
             cursor.close()
 
     return engine
+
+
+def run_sqlite_maintenance(engine: Engine) -> None:
+    """周期性回收 SQLite WAL 与空闲页，防止长期运行后数据库文件只增不减。"""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.connect() as conn:
+        conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE);"))
+        conn.execute(text("PRAGMA incremental_vacuum(200);"))
 
 
 def create_session_factory(engine: Engine) -> sessionmaker:

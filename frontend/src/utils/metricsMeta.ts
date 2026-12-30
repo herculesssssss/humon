@@ -48,6 +48,9 @@ export const METRIC_CATALOG: MetricMeta[] = [
   { name: "jvm.gc.pause_ms", zh: "JVM GC 暂停耗时", en: "JVM GC Pause", unit: "ms", category: "service" },
   { name: "jvm.threads.live", zh: "JVM 活跃线程", en: "JVM Live Threads", unit: "", category: "service" },
   { name: "http.up", zh: "接口存活状态", en: "Service Up", unit: "", category: "service" },
+  { name: "service.proc.up", zh: "服务进程状态", en: "Process Up", unit: "", category: "service" },
+  { name: "service.proc.cpu_pct", zh: "进程 CPU", en: "Process CPU", unit: "%", category: "service", threshold: 85 },
+  { name: "service.proc.mem_mb", zh: "进程内存", en: "Process Memory", unit: "MB", category: "service" },
   { name: "service.restarts.1h", zh: "1 小时重启次数", en: "Restarts (1h)", unit: "", category: "service" },
 ];
 

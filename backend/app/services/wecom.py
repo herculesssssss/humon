@@ -3,8 +3,27 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+
+
+def _resolve_tz(timezone_name: str) -> dt.tzinfo:
+    name = (timezone_name or "Asia/Shanghai").strip()
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        if name.lower() in ("asia/shanghai", "asia/chongqing", "cst", "utc+8", "+08:00"):
+            return dt.timezone(dt.timedelta(hours=8), name="CST")
+        return dt.timezone.utc
+
+
+def format_alert_time(ts: dt.datetime, timezone_name: str = "Asia/Shanghai") -> str:
+    """将内部 UTC 时间格式化为面向运维值班的本地时区时间（默认 Asia/Shanghai）。"""
+    aware_utc = ts.replace(tzinfo=dt.timezone.utc) if ts.tzinfo is None else ts.astimezone(dt.timezone.utc)
+    local_dt = aware_utc.astimezone(_resolve_tz(timezone_name))
+    tz_label = local_dt.tzname() or timezone_name
+    return f"{local_dt.strftime('%Y-%m-%d %H:%M:%S')} {tz_label}"
 
 
 @dataclass
@@ -35,7 +54,9 @@ def _severity_badge(severity: str) -> str:
 
 
 def format_wecom_markdown(
-    items: List[AlertNotificationItem], public_base_url: str
+    items: List[AlertNotificationItem],
+    public_base_url: str,
+    timezone_name: str = "Asia/Shanghai",
 ) -> str:
     """将单条或多条合并事件格式化为企业微信 Markdown 卡片。"""
     base = public_base_url.rstrip("/")
@@ -45,7 +66,7 @@ def format_wecom_markdown(
 
     if len(items) == 1:
         labels_str = ", ".join(f"`{k}={v}`" for k, v in sorted(first.labels.items())) or "-"
-        ts_str = first.occurred_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        ts_str = format_alert_time(first.occurred_at, timezone_name)
         return (
             f"### {title_prefix} Humon · {first.rule_name}\n"
             f"> **级别**：{_severity_badge(first.severity)}  |  **环境**：`{first.env_code}`\n"
@@ -74,7 +95,9 @@ def format_wecom_markdown(
 
 
 def format_plain_markdown(
-    items: List[AlertNotificationItem], public_base_url: str
+    items: List[AlertNotificationItem],
+    public_base_url: str,
+    timezone_name: str = "Asia/Shanghai",
 ) -> Tuple[str, str]:
     """生成适用于钉钉 / 飞书的标题与纯 Markdown 文本（不含企微专属 font 标签）。"""
     base = public_base_url.rstrip("/")
@@ -85,7 +108,7 @@ def format_plain_markdown(
     if len(items) == 1:
         title = f"{prefix} Humon · {first.rule_name}"
         labels_str = ", ".join(f"{k}={v}" for k, v in sorted(first.labels.items())) or "-"
-        ts_str = first.occurred_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        ts_str = format_alert_time(first.occurred_at, timezone_name)
         body = (
             f"### {title}\n"
             f"- **级别**：{first.severity.upper()} | **环境**：{first.env_code}\n"
@@ -151,9 +174,15 @@ class WeComNotifier:
         self,
         timeout_seconds: float = 8.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        timezone_name: str = "Asia/Shanghai",
     ) -> None:
         self._timeout = timeout_seconds
         self._transport = transport
+        self._timezone_name = timezone_name
+
+    def set_timezone(self, timezone_name: str) -> None:
+        if timezone_name:
+            self._timezone_name = timezone_name
 
     async def _post_payload(
         self, webhook_url: str, payload: Dict[str, object], channel_type: str
@@ -200,17 +229,17 @@ class WeComNotifier:
     ) -> Tuple[bool, str]:
         ctype = (channel_type or "wecom").lower()
         if ctype == "wecom":
-            md = format_wecom_markdown(items, public_base_url)
+            md = format_wecom_markdown(items, public_base_url, self._timezone_name)
             return await self.send_markdown(webhook_url, md)
         if ctype == "dingtalk":
-            title, text = format_plain_markdown(items, public_base_url)
+            title, text = format_plain_markdown(items, public_base_url, self._timezone_name)
             payload: Dict[str, object] = {
                 "msgtype": "markdown",
                 "markdown": {"title": title, "text": text},
             }
             return await self._post_payload(webhook_url, payload, "dingtalk")
         if ctype == "feishu":
-            title, text = format_plain_markdown(items, public_base_url)
+            title, text = format_plain_markdown(items, public_base_url, self._timezone_name)
             first = items[0]
             header_color = (
                 "green"
@@ -238,7 +267,7 @@ class WeComNotifier:
         public_base_url: str,
         channel_type: str = "wecom",
     ) -> Tuple[bool, str]:
-        now_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        now_str = format_alert_time(dt.datetime.now(dt.timezone.utc), self._timezone_name)
         ctype = (channel_type or "wecom").lower()
         base = public_base_url.rstrip("/")
 

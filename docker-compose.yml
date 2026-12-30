@@ -1,12 +1,25 @@
 name: humon
 
 services:
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:v1.110.0
+    container_name: humon-vm
+    restart: unless-stopped
+    command:
+      - "-storageDataPath=/victoria-metrics-data"
+      - "-retentionPeriod=${HUMON_VM_RETENTION:-30d}"
+      - "-httpListenAddr=:8428"
+    volumes:
+      - ./data/vm:/victoria-metrics-data
+
   humon:
     build:
       context: .
       dockerfile: backend/Dockerfile
     container_name: humon-server
     restart: unless-stopped
+    depends_on:
+      - victoria-metrics
     ports:
       - "${HUMON_BIND_PORT:-8000}:8000"
     env_file:
@@ -14,6 +27,8 @@ services:
         required: false
     environment:
       HUMON_DATABASE_URL: sqlite:////app/data/humon.db
+      HUMON_METRIC_STORE: ${HUMON_METRIC_STORE:-victoriametrics}
+      HUMON_VM_URL: ${HUMON_VM_URL:-http://victoria-metrics:8428}
       HUMON_CONFIG_PATH: /app/config.yaml
       HUMON_COLLECTOR_MODE: ${HUMON_COLLECTOR_MODE:-mock}
     volumes:

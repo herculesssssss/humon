@@ -63,6 +63,7 @@ class Asset(Base):
     collector_type = Column(
         String(32), nullable=False, default="mock"
     )  # mock | humon_agent | node_exporter | mysql | mysqld_exporter
+    agent_version = Column(String(32), nullable=False, default="")
     heartbeat_timeout_seconds = Column(Integer, nullable=False, default=60)
     status = Column(String(32), nullable=False, default="healthy")  # healthy | warning | critical | down
     source = Column(String(32), nullable=False, default="config")  # config | agent | ui
@@ -99,6 +100,18 @@ class MetricSample(Base):
         Index("idx_metric_asset_name_time", "asset_id", "metric_name", "collected_at"),
         Index("idx_metric_collected_at", "collected_at"),
     )
+
+
+class AssetLatestMetric(Base):
+    """单资产每指标最新值快照表，供首页列表与告警引擎 O(1) 毫秒级读取。"""
+
+    __tablename__ = "asset_latest_metrics"
+
+    asset_id = Column(Integer, ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True)
+    metric_name = Column(String(128), primary_key=True)
+    value = Column(Float, nullable=False)
+    unit = Column(String(32), nullable=False, default="")
+    collected_at = Column(DateTime, nullable=False, default=utcnow)
 
 
 class LogEntry(Base):

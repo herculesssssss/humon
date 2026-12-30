@@ -20,7 +20,7 @@
     <img src="https://img.shields.io/badge/Backend-FastAPI_%7C_Python_3.12-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
     <img src="https://img.shields.io/badge/Agent-Go_1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Agent" />
     <img src="https://img.shields.io/badge/Frontend-React_%7C_TypeScript_%7C_Tailwind-111111?style=flat-square&logo=react&logoColor=61DAFB" alt="React" />
-    <img src="https://img.shields.io/badge/Storage-SQLite_WAL-3ECF8E?style=flat-square&logo=sqlite&logoColor=111111" alt="SQLite WAL" />
+    <img src="https://img.shields.io/badge/Storage-SQLite_WAL_%2B_VictoriaMetrics-3ECF8E?style=flat-square&logo=sqlite&logoColor=111111" alt="SQLite + VictoriaMetrics" />
     <img src="https://img.shields.io/badge/Deploy-Docker_Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
   </p>
 </div>
@@ -269,6 +269,9 @@ assets:
 
 | 变量 | 说明 | 默认值 |
 | :--- | :--- | :--- |
+| `HUMON_METRIC_STORE` | 时序指标存储后端：`sqlite`（本地零依赖）或 `victoriametrics`（Docker 生产推荐） | `sqlite` |
+| `HUMON_VM_URL` | VictoriaMetrics 地址（启用 `victoriametrics` 模式时生效） | `http://127.0.0.1:8428` |
+| `HUMON_VM_RETENTION` | Docker Compose 中 VictoriaMetrics 时序数据保留周期（如 `30d` / `90d`） | `30d` |
 | `HUMON_COLLECTOR_MODE` | 采集模式：`mock` / `real` / `hybrid`（环境变量优先于 `config.yaml`） | `mock` |
 | `HUMON_JWT_SECRET` | JWT 签名密钥（**生产必填固定随机强串**，避免重启掉线） | 启动随机生成 |
 | `HUMON_JWT_EXPIRE_MINUTES` | 登录 Token 有效期（分钟） | `720` |

@@ -41,6 +41,8 @@ class Settings:
 
     app_name: str = "Humon"
     database_url: str = "sqlite:///./data/humon.db"
+    metric_store: str = "sqlite"  # sqlite | victoriametrics
+    vm_url: str = "http://127.0.0.1:8428"
     config_path: str = "./config.yaml"
     jwt_secret: str = ""
     jwt_expire_minutes: int = 720
@@ -52,6 +54,9 @@ class Settings:
     retention_days: int = 7
     max_logs_per_asset: int = 5000
     group_window_seconds: int = 20
+    timezone: str = "Asia/Shanghai"
+    trust_proxy: bool = False
+    max_ingest_bytes: int = 2 * 1024 * 1024
     public_base_url: str = "http://localhost:5173"
     cors_origins: List[str] = field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -78,12 +83,17 @@ class Settings:
                 "HUMON_RETENTION_DAYS",
                 "HUMON_MAX_LOGS_PER_ASSET",
                 "HUMON_GROUP_WINDOW_SECONDS",
+                "HUMON_TIMEZONE",
+                "HUMON_METRIC_STORE",
+                "HUMON_VM_URL",
             )
             if os.getenv(key, "").strip() != ""
         }
         return cls(
             app_name=os.getenv("HUMON_APP_NAME", "Humon").strip() or "Humon",
             database_url=os.getenv("HUMON_DATABASE_URL", "sqlite:///./data/humon.db").strip(),
+            metric_store=os.getenv("HUMON_METRIC_STORE", "sqlite").strip().lower() or "sqlite",
+            vm_url=os.getenv("HUMON_VM_URL", "http://127.0.0.1:8428").strip().rstrip("/"),
             config_path=os.getenv("HUMON_CONFIG_PATH", "./config.yaml").strip(),
             jwt_secret=jwt_secret,
             jwt_expire_minutes=int(os.getenv("HUMON_JWT_EXPIRE_MINUTES", "720")),
@@ -98,6 +108,12 @@ class Settings:
             max_logs_per_asset=max(100, int(os.getenv("HUMON_MAX_LOGS_PER_ASSET", "5000"))),
             group_window_seconds=max(
                 1, int(os.getenv("HUMON_GROUP_WINDOW_SECONDS", "20"))
+            ),
+            timezone=os.getenv("HUMON_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai",
+            trust_proxy=os.getenv("HUMON_TRUST_PROXY", "false").strip().lower()
+            in ("1", "true", "yes", "on"),
+            max_ingest_bytes=max(
+                64 * 1024, int(os.getenv("HUMON_MAX_INGEST_BYTES", str(2 * 1024 * 1024)))
             ),
             public_base_url=os.getenv("HUMON_PUBLIC_BASE_URL", "http://localhost:5173").rstrip(
                 "/"
@@ -140,6 +156,21 @@ class Settings:
                 and "HUMON_GROUP_WINDOW_SECONDS" not in self._explicit_env
             ):
                 self.group_window_seconds = max(1, int(alerting_cfg["group_window_seconds"]))
+            if "timezone" in alerting_cfg and "HUMON_TIMEZONE" not in self._explicit_env:
+                tz_val = str(alerting_cfg["timezone"]).strip()
+                if tz_val:
+                    self.timezone = tz_val
+
+        storage_cfg = yaml_data.get("storage")
+        if isinstance(storage_cfg, dict):
+            if "metric_store" in storage_cfg and "HUMON_METRIC_STORE" not in self._explicit_env:
+                store_val = str(storage_cfg["metric_store"]).strip().lower()
+                if store_val in ("sqlite", "victoriametrics"):
+                    self.metric_store = store_val
+            if "vm_url" in storage_cfg and "HUMON_VM_URL" not in self._explicit_env:
+                vm_val = str(storage_cfg["vm_url"]).strip().rstrip("/")
+                if vm_val:
+                    self.vm_url = vm_val
 
 
 def load_yaml_config(config_path: str) -> Dict[str, Any]:

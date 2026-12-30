@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,57 +20,71 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func TestPushRetriesTransientServerErrorAndSendsAuth(t *testing.T) {
-	var attempts int32
-	var receivedAuth string
-	var receivedURL string
-	var receivedPayload collector.Payload
+func TestSenderBuffersDuringServerRestartAndDrainsInOrder(t *testing.T) {
+	var failMode atomic.Bool
+	failMode.Store(true)
 
-	client := NewClient("http://humon.example.internal:8000", "secret-token")
-	client.baseDelay = 10 * time.Millisecond
-	client.httpClient = &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			n := atomic.AddInt32(&attempts, 1)
-			receivedAuth = r.Header.Get("Authorization")
-			receivedURL = r.URL.String()
-			if n == 1 {
-				return &http.Response{
-					StatusCode: http.StatusBadGateway,
-					Body:       io.NopCloser(bytes.NewBufferString("bad gateway")),
-					Header:     make(http.Header),
-				}, nil
-			}
-			if err := json.NewDecoder(r.Body).Decode(&receivedPayload); err != nil {
-				t.Fatalf("decode payload failed: %v", err)
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewBufferString(`{"status":"accepted"}`)),
-				Header:     make(http.Header),
-			}, nil
-		}),
-	}
+	var mu sync.Mutex
+	var received []string
 
-	err := client.Push(context.Background(), collector.Payload{
-		AssetKey: "host-01",
-		Name:     "host-01",
-		Env:      "prod",
-		Category: "infra",
-		Metrics:  []collector.MetricItem{{Name: "infra.node.up", Value: 1}},
+	client, err := NewClientWithOptions("http://humon.local:8000", "tok", Options{
+		MaxRetries:       1,
+		BaseDelay:        10 * time.Millisecond,
+		MaxQueuedMetrics: 5,
 	})
 	if err != nil {
-		t.Fatalf("expected retry success, got %v", err)
+		t.Fatalf("create client: %v", err)
 	}
-	if atomic.LoadInt32(&attempts) != 2 {
-		t.Fatalf("expected 2 attempts, got %d", attempts)
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if failMode.Load() {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       io.NopCloser(bytes.NewBufferString("restarting")),
+				Header:     make(http.Header),
+			}, nil
+		}
+		var payload collector.Payload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(bytes.NewBufferString("bad json")),
+				Header:     make(http.Header),
+			}, nil
+		}
+		mu.Lock()
+		received = append(received, payload.CollectedAt)
+		mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewBufferString(`{"status":"accepted"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	ctx := context.Background()
+	// 服务端重启期间 2 次上报失败 -> 自动进入内存环形队列
+	if err := client.Push(ctx, collector.Payload{AssetKey: "a", CollectedAt: "t1"}); err == nil {
+		t.Fatalf("expected error while server returns 503")
 	}
-	if receivedURL != "http://humon.example.internal:8000/api/ingest" {
-		t.Fatalf("unexpected url: %s", receivedURL)
+	if err := client.Push(ctx, collector.Payload{AssetKey: "a", CollectedAt: "t2"}); err == nil {
+		t.Fatalf("expected error while server returns 503")
 	}
-	if receivedAuth != "Bearer secret-token" {
-		t.Fatalf("unexpected auth header: %s", receivedAuth)
+	if mq, _ := client.QueuedCounts(); mq != 2 {
+		t.Fatalf("expected 2 buffered metric batches, got %d", mq)
 	}
-	if receivedPayload.AssetKey != "host-01" {
-		t.Fatalf("unexpected asset_key: %s", receivedPayload.AssetKey)
+
+	// 服务端恢复后第 3 次推送应按 t1 -> t2 -> t3 顺序全部补齐
+	failMode.Store(false)
+	if err := client.Push(ctx, collector.Payload{AssetKey: "a", CollectedAt: "t3"}); err != nil {
+		t.Fatalf("expected recovery push to succeed, got %v", err)
+	}
+	if mq, _ := client.QueuedCounts(); mq != 0 {
+		t.Fatalf("expected empty queue after drain, got %d", mq)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 3 || received[0] != "t1" || received[1] != "t2" || received[2] != "t3" {
+		t.Fatalf("expected chronological drain [t1 t2 t3], got %v", received)
 	}
 }

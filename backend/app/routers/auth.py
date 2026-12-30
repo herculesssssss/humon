@@ -24,9 +24,12 @@ class ChangePasswordRequest(BaseModel):
 
 
 def _get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # 仅在显式配置受信任反向代理时才信任 X-Forwarded-For，防止伪造头绕过登录限流
+    trust_proxy = bool(getattr(request.app.state.settings, "trust_proxy", False))
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 

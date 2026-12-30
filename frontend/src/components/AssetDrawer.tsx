@@ -294,8 +294,13 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                   </div>
                   <div className="px-4 py-3">
                     <div className="text-xs text-[#6b7280]">{t("drawer.collector")}</div>
-                    <div className="mt-1 text-[13px] font-medium text-[#111111]">
-                      {detail.collector_type}
+                    <div className="mt-1 flex items-center gap-1.5 text-[13px] font-medium text-[#111111]">
+                      <span>{detail.collector_type}</span>
+                      {detail.agent_version && (
+                        <span className="rounded-[4px] border border-[#e5e5e5] bg-white px-1.5 py-0.5 font-mono text-[11px] font-normal text-[#525252]">
+                          v{detail.agent_version}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="px-4 py-3">
@@ -346,6 +351,23 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                       Redis {detail.diagnostics.redis_version}
                     </span>
                   )}
+                  {detail.category === "service" &&
+                    (detail.metrics["service.proc.mem_mb"] !== undefined ||
+                      detail.metrics["service.proc.cpu_pct"] !== undefined) && (
+                      <span className="ml-auto inline-flex items-center gap-2 rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs tabular-nums text-[#262626]">
+                        {detail.metrics["service.proc.cpu_pct"] !== undefined && (
+                          <span>CPU {detail.metrics["service.proc.cpu_pct"].value.toFixed(1)}%</span>
+                        )}
+                        {detail.metrics["service.proc.mem_mb"] !== undefined && (
+                          <span>
+                            MEM{" "}
+                            {detail.metrics["service.proc.mem_mb"].value >= 1024
+                              ? `${(detail.metrics["service.proc.mem_mb"].value / 1024).toFixed(2)} GB`
+                              : `${detail.metrics["service.proc.mem_mb"].value.toFixed(0)} MB`}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   {sslExpiryDays !== undefined && (
                     <span
                       title={detail.diagnostics?.ssl_expires_at || ""}

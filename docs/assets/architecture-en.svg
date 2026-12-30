@@ -35,14 +35,14 @@
   <rect x="1" y="1" width="1198" height="558" rx="15.5" fill="url(#dot-grid)" opacity="0.65" />
 
   <g transform="translate(32, 22)">
-    <rect width="26" height="26" rx="6" fill="#171717" />
-    <rect x="6" y="6.5" width="3.2" height="13" rx="1" fill="#ffffff" />
-    <rect x="9.2" y="11.5" width="7.4" height="2.6" fill="#ffffff" fill-opacity="0.9" />
-    <rect x="16.6" y="11.5" width="3.2" height="8" rx="1" fill="#ffffff" />
-    <rect x="16.6" y="6.5" width="3.2" height="3.5" rx="1" fill="#3ecf8e" />
+    <g transform="scale(0.203125)">
+      <rect x="2" y="2" width="124" height="124" rx="28" fill="#17181a" />
+      <path d="M35 30H43A5 5 0 0 1 48 35V56H93A5 5 0 0 1 98 61V93A5 5 0 0 1 93 98H85A5 5 0 0 1 80 93V72H48V93A5 5 0 0 1 43 98H35A5 5 0 0 1 30 93V35A5 5 0 0 1 35 30Z" fill="#ffffff" />
+      <rect x="80" y="30" width="18" height="18" rx="5" fill="#3ecf8e" />
+    </g>
     <text x="36" y="18" class="font-sans" font-size="14" font-weight="700" fill="#111111">Humon Architecture</text>
-    <rect x="192" y="3" width="256" height="20" rx="10" fill="#f4f4f5" stroke="#e4e4e7" />
-    <text x="320" y="16.5" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="500" fill="#52525b">Single Container · Zero-Dep Go Agent · SQLite WAL</text>
+    <rect x="192" y="3" width="316" height="20" rx="10" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="350" y="16.5" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="500" fill="#52525b">FastAPI Server · Go Agent · SQLite + VictoriaMetrics</text>
   </g>
 
   <g transform="translate(808, 26)">
@@ -155,8 +155,8 @@
       </g>
       <text x="46" y="29" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">SQLite WAL Store</text>
       <rect x="12" y="50" width="156" height="38" rx="6" fill="#fafafa" stroke="#ededed" />
-      <text x="20" y="66" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">MetricSamples</text>
-      <text x="20" y="81" class="font-sans" font-size="10.5" fill="#71717a">Indexed · 7d Retention</text>
+      <text x="20" y="66" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">LatestSnapshot</text>
+      <text x="20" y="81" class="font-sans" font-size="10.5" fill="#71717a">Metadata · O(1) Latest</text>
       <rect x="12" y="96" width="156" height="46" rx="6" fill="#fafafa" stroke="#ededed" />
       <text x="20" y="112" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">LogEntries</text>
       <text x="20" y="127" class="font-sans" font-size="10.5" fill="#71717a">Ring Cap 5000 / service</text>
@@ -199,19 +199,17 @@
   <text x="908" y="86" class="font-sans sec-label">03  ALERTS, OPS &amp; SCALE</text>
 
   <g transform="translate(908, 100)" filter="url(#card-shadow)">
-    <rect width="260" height="106" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-dasharray="5 3" />
-    <rect x="14" y="14" width="30" height="30" rx="7" fill="#f4f4f5" />
-    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#52525b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-      <path d="M10 9H8" />
-      <path d="M16 13H8" />
-      <path d="M16 17H8" />
+    <rect width="260" height="106" rx="10" fill="#ffffff" stroke="#bbf7d0" stroke-width="1.3" />
+    <rect x="14" y="14" width="30" height="30" rx="7" fill="#ecfdf5" stroke="#a7f3d0" />
+    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
     </g>
-    <text x="54" y="27" class="font-sans card-title">Pluggable Storage</text>
-    <text x="54" y="45" class="font-mono" font-size="10.5" fill="#71717a">MetricStore Interface</text>
-    <text x="14" y="72" class="font-sans card-sub">Zero-dep SQLite WAL out of box</text>
-    <text x="14" y="90" class="font-sans card-sub" fill="#71717a">Ready for VictoriaMetrics / Postgres</text>
+    <text x="54" y="27" class="font-sans card-title">VictoriaMetrics TSDB</text>
+    <text x="54" y="45" class="font-mono" font-size="10.5" fill="#16a34a">:8428 · Time-Series Store</text>
+    <text x="14" y="72" class="font-sans card-sub">High compression · 30d+ retention</text>
+    <text x="14" y="90" class="font-sans card-sub" fill="#71717a">Zero-dep SQLite mode also supported</text>
   </g>
 
   <g transform="translate(908, 224)" filter="url(#card-shadow)">
@@ -262,9 +260,9 @@
   <rect x="334" y="294" width="52" height="18" rx="9" fill="#f4f4f5" stroke="#e4e4e7" />
   <text x="360" y="306.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#52525b">Pull / 15s</text>
 
-  <path d="M 804 180 C 854 180, 858 153, 904 153" fill="none" stroke="#a1a1aa" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#arrow-muted)" />
-  <rect x="824" y="139" width="64" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7" />
-  <text x="856" y="151.5" text-anchor="middle" class="font-sans" font-size="9.5" fill="#71717a">Scale-out</text>
+  <path d="M 804 180 C 854 180, 858 153, 904 153" fill="none" stroke="#10b981" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+  <rect x="822" y="139" width="68" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" />
+  <text x="856" y="151.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#047857">Import/Prom</text>
 
   <path d="M 804 363 C 854 363, 858 302, 904 302" fill="none" stroke="#171717" stroke-width="2" marker-end="url(#arrow-dark)" />
   <rect x="824" y="280" width="64" height="18" rx="9" fill="#171717" />

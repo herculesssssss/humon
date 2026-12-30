@@ -46,6 +46,7 @@ class IngestPayload(BaseModel):
     asset_type: str = Field("host", min_length=1, max_length=32)
     target: str = ""
     labels: Dict[str, str] = Field(default_factory=dict)
+    agent_version: str = Field("", max_length=32)
     interval_seconds: int = Field(15, ge=5, le=3600)
     collected_at: Optional[dt.datetime] = None
     metrics: List[MetricItemIn] = Field(default_factory=list)

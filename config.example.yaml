@@ -4,6 +4,10 @@ collector:
   interval_seconds: 15
   retention_days: 7
 
+storage:
+  metric_store: sqlite        # sqlite | victoriametrics
+  vm_url: http://127.0.0.1:8428
+
 alerting:
   group_window_seconds: 20
 
