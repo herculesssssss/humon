@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Bell,
   ChevronDown,
+  ChevronsUpDown,
   Clock,
   Database,
   Globe,
@@ -93,6 +94,8 @@ export const App: React.FC = () => {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [agentGuideOpen, setAgentGuideOpen] = useState(false);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   // 将核心筛选与下钻状态同步至 URL Query（默认值省略，保持链接简洁）
   useEffect(() => {
@@ -225,6 +228,24 @@ export const App: React.FC = () => {
       document.removeEventListener("keydown", onKey);
     };
   }, [modeMenuOpen]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUserMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [userMenuOpen]);
 
   const handleToggleLabel = useCallback((kv: string) => {
     setLabelFilter((prev) => (prev === kv ? "" : kv));
@@ -458,33 +479,53 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#ededed] px-3.5 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#111111] text-xs font-semibold text-white">
-              {user.username.slice(0, 1).toUpperCase()}
+        <div ref={userMenuRef} className="relative border-t border-[#ededed] p-2">
+          <button
+            type="button"
+            onClick={() => setUserMenuOpen((prev) => !prev)}
+            aria-expanded={userMenuOpen}
+            className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+              userMenuOpen ? "bg-[#efefef]" : "hover:bg-[#efefef]"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#111111] text-xs font-semibold text-white">
+                {user.username.slice(0, 1).toUpperCase()}
+              </div>
+              <span className="truncate text-[13px] font-medium text-[#111111]">
+                {user.display_name || user.username}
+              </span>
             </div>
-            <span className="truncate text-[13px] font-medium text-[#111111]">
-              {user.display_name || user.username}
-            </span>
-          </div>
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setPwdModalOpen(true)}
-              title={t("topbar.changePassword")}
-              className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              title={t("topbar.logout")}
-              className="rounded-[6px] p-1.5 text-[#525252] transition-colors hover:bg-[#efefef] hover:text-[#111111]"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
+            <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-[#6b7280]" />
+          </button>
+
+          {userMenuOpen && (
+            <div className="absolute bottom-full left-2 right-2 z-30 mb-1.5 overflow-hidden rounded-[8px] border border-[#dfdfdf] bg-white p-1 shadow-level-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  setPwdModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-[#262626] transition-colors hover:bg-[#fafafa] hover:text-[#111111]"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#525252]" />
+                <span>{t("topbar.changePassword")}</span>
+              </button>
+              <div className="my-1 border-t border-[#ededed]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  handleLogout();
+                }}
+                className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px] text-[#525252] transition-colors hover:bg-[#fef2f2] hover:text-[#b91c1c]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>{t("topbar.logout")}</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
