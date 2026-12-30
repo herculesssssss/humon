@@ -150,13 +150,28 @@ export interface AlertRuleItem {
   updated_at: string | null;
 }
 
+export type ChannelType = "wecom" | "dingtalk" | "feishu" | "webhook";
+
 export interface ChannelItem {
   id: number;
   name: string;
-  channel_type: "wecom";
+  channel_type: ChannelType;
   webhook_url: string;
   webhook_preview: string;
   is_enabled: boolean;
+  created_at: string | null;
+}
+
+export interface MaintenanceWindowItem {
+  id: number;
+  name: string;
+  selector: Record<string, string>;
+  starts_at: string;
+  ends_at: string;
+  reason: string;
+  created_by: string;
+  is_active: boolean;
+  active_now: boolean;
   created_at: string | null;
 }
 
@@ -210,6 +225,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; app: string; collector_mode: string }>("/api/health"),
+  reloadConfig: () =>
+    request<{
+      status: string;
+      config_path: string;
+      stats: { environments: number; assets: number; rules: number };
+    }>("/api/system/reload", { method: "POST" }),
   login: (username: string, password: string) =>
     request<{ access_token: string; user: UserInfo }>("/api/auth/login", {
       method: "POST",
@@ -292,7 +313,7 @@ export const api = {
   channels: () => request<ChannelItem[]>("/api/alerts/channels"),
   createChannel: (payload: {
     name: string;
-    channel_type: "wecom";
+    channel_type: ChannelType;
     webhook_url: string;
     is_enabled: boolean;
   }) =>
@@ -306,4 +327,17 @@ export const api = {
     request<{ ok: boolean; error: string }>(`/api/alerts/channels/${id}/test`, {
       method: "POST",
     }),
+  maintenanceWindows: () => request<MaintenanceWindowItem[]>("/api/alerts/maintenance"),
+  createMaintenanceWindow: (payload: {
+    name: string;
+    selector: Record<string, string>;
+    duration_minutes: number;
+    reason: string;
+  }) =>
+    request<MaintenanceWindowItem>("/api/alerts/maintenance", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteMaintenanceWindow: (id: number) =>
+    request<{ status: string }>(`/api/alerts/maintenance/${id}`, { method: "DELETE" }),
 };

@@ -15,6 +15,7 @@ import (
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 // MetricItem 与 Humon Server /api/ingest 契约保持一致。
@@ -38,15 +39,19 @@ type Payload struct {
 	Metrics         []MetricItem      `json:"metrics"`
 }
 
-// HostCollector 采集宿主机 CPU/内存/磁盘/网络/负载指标。
+// HostCollector 采集宿主机 CPU/内存/磁盘/Inode/IO/进程/网络/负载指标。
 type HostCollector struct {
-	diskPaths []string
-	prevNetTS time.Time
-	prevRx    uint64
-	prevTx    uint64
+	diskPaths   []string
+	watchProcs  []string
+	prevNetTS   time.Time
+	prevRx      uint64
+	prevTx      uint64
+	prevDiskTS  time.Time
+	prevDiskOps uint64
+	prevDiskIO  map[string]uint64
 }
 
-func NewHostCollector(diskPathSpec string) *HostCollector {
+func NewHostCollector(diskPathSpec string, watchProcs ...string) *HostCollector {
 	var paths []string
 	for _, raw := range strings.Split(diskPathSpec, ",") {
 		p := strings.TrimSpace(raw)
@@ -54,7 +59,18 @@ func NewHostCollector(diskPathSpec string) *HostCollector {
 			paths = append(paths, p)
 		}
 	}
-	return &HostCollector{diskPaths: paths}
+	var procs []string
+	for _, raw := range watchProcs {
+		p := strings.TrimSpace(raw)
+		if p != "" {
+			procs = append(procs, p)
+		}
+	}
+	return &HostCollector{
+		diskPaths:  paths,
+		watchProcs: procs,
+		prevDiskIO: make(map[string]uint64),
+	}
 }
 
 var ignoredFSTypes = map[string]bool{
@@ -202,6 +218,7 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 	mounts := c.discoverMountpoints(ctx)
 	const bytesPerGB = float64(1024 * 1024 * 1024)
 	maxDiskPct := -1.0
+	maxInodePct := -1.0
 	for _, mount := range mounts {
 		du, err := disk.UsageWithContext(ctx, mount)
 		if err != nil || du == nil || du.Total == 0 {
@@ -216,6 +233,17 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 			MetricItem{Name: fmt.Sprintf("infra.disk.used_gb[%s]", mount), Value: round2(float64(du.Used) / bytesPerGB), Unit: "GB"},
 			MetricItem{Name: fmt.Sprintf("infra.disk.total_gb[%s]", mount), Value: round2(float64(du.Total) / bytesPerGB), Unit: "GB"},
 		)
+		if du.InodesTotal > 0 {
+			inodePct := round2(du.InodesUsedPercent)
+			if inodePct > maxInodePct {
+				maxInodePct = inodePct
+			}
+			metrics = append(metrics, MetricItem{
+				Name:  fmt.Sprintf("infra.disk.inode_pct[%s]", mount),
+				Value: inodePct,
+				Unit:  "%",
+			})
+		}
 	}
 	if maxDiskPct >= 0 {
 		metrics = append(metrics, MetricItem{
@@ -223,6 +251,90 @@ func (c *HostCollector) Collect(ctx context.Context) ([]MetricItem, error) {
 			Value: maxDiskPct,
 			Unit:  "%",
 		})
+	}
+	if maxInodePct >= 0 {
+		metrics = append(metrics, MetricItem{
+			Name:  "infra.disk.inode_pct",
+			Value: maxInodePct,
+			Unit:  "%",
+		})
+	}
+
+	// 磁盘 IO util% 与 IOPS（Linux 下读取纯文本 /proc/diskstats，避免 macOS purego IOKit 兼容性崩溃）
+	if runtime.GOOS == "linux" {
+		if diskIOs, err := disk.IOCountersWithContext(ctx); err == nil && len(diskIOs) > 0 {
+			var totalOps uint64
+			curIO := make(map[string]uint64, len(diskIOs))
+			for dev, st := range diskIOs {
+				lower := strings.ToLower(dev)
+				if strings.HasPrefix(lower, "loop") || strings.HasPrefix(lower, "ram") {
+					continue
+				}
+				totalOps += st.ReadCount + st.WriteCount
+				curIO[dev] = st.IoTime
+			}
+			if !c.prevDiskTS.IsZero() {
+				dtSec := now.Sub(c.prevDiskTS).Seconds()
+				if dtSec > 0 {
+					if totalOps >= c.prevDiskOps {
+						iops := float64(totalOps-c.prevDiskOps) / dtSec
+						metrics = append(metrics, MetricItem{Name: "infra.disk.iops", Value: round2(iops), Unit: "/s"})
+					}
+					maxUtil := -1.0
+					for dev, ioMs := range curIO {
+						if prevMs, ok := c.prevDiskIO[dev]; ok && ioMs >= prevMs {
+							util := (float64(ioMs-prevMs) / (dtSec * 1000.0)) * 100.0
+							if util > 100 {
+								util = 100
+							}
+							if util > maxUtil {
+								maxUtil = util
+							}
+						}
+					}
+					if maxUtil >= 0 {
+						metrics = append(metrics, MetricItem{Name: "infra.disk.io_util_pct", Value: round2(maxUtil), Unit: "%"})
+					}
+				}
+			}
+			c.prevDiskTS = now
+			c.prevDiskOps = totalOps
+			c.prevDiskIO = curIO
+		}
+	}
+
+	// 关键进程存活监控（匹配进程名或命令行关键词）
+	if len(c.watchProcs) > 0 {
+		procCounts := make(map[string]int, len(c.watchProcs))
+		if procs, err := process.ProcessesWithContext(ctx); err == nil {
+			for _, p := range procs {
+				pName, _ := p.NameWithContext(ctx)
+				pCmd, _ := p.CmdlineWithContext(ctx)
+				lowerName := strings.ToLower(pName)
+				lowerCmd := strings.ToLower(pCmd)
+				for _, target := range c.watchProcs {
+					needle := strings.ToLower(target)
+					if lowerName == needle || strings.Contains(lowerName, needle) || strings.Contains(lowerCmd, needle) {
+						procCounts[target]++
+					}
+				}
+			}
+		}
+		allUp := 1.0
+		for _, target := range c.watchProcs {
+			cnt := procCounts[target]
+			upVal := 0.0
+			if cnt > 0 {
+				upVal = 1.0
+			} else {
+				allUp = 0.0
+			}
+			metrics = append(metrics,
+				MetricItem{Name: fmt.Sprintf("infra.proc.up[%s]", target), Value: upVal, Unit: ""},
+				MetricItem{Name: fmt.Sprintf("infra.proc.count[%s]", target), Value: float64(cnt), Unit: ""},
+			)
+		}
+		metrics = append(metrics, MetricItem{Name: "infra.proc.up", Value: allUp, Unit: ""})
 	}
 
 	if avg, err := load.AvgWithContext(ctx); err == nil && avg != nil {

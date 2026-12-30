@@ -256,12 +256,18 @@ def get_asset_detail(
     if asset.category == "db" and not detail["has_replication"]:
         series = {k: v for k, v in series.items() if k not in _REPLICATION_METRICS}
     diagnostics: Dict[str, str] = {}
-    if asset.collector_type == "mysql" and hasattr(request.app.state, "mysql_collector"):
-        diagnostics = request.app.state.mysql_collector.get_diagnostics(asset.asset_key)
-    elif asset.collector_type == "mysqld_exporter" and hasattr(
-        request.app.state, "mysqld_exporter_collector"
-    ):
-        diagnostics = request.app.state.mysqld_exporter_collector.get_diagnostics(asset.asset_key)
+    collector_state_map = {
+        "mysql": "mysql_collector",
+        "mysqld_exporter": "mysqld_exporter_collector",
+        "redis": "redis_collector",
+        "http_probe": "probe_collector",
+        "tcp_probe": "probe_collector",
+        "spring_actuator": "spring_actuator_collector",
+        "node_exporter": "node_exporter_collector",
+    }
+    state_attr = collector_state_map.get(asset.collector_type)
+    if state_attr and hasattr(request.app.state, state_attr):
+        diagnostics = getattr(request.app.state, state_attr).get_diagnostics(asset.asset_key)
     if diagnostics:
         detail["diagnostics"] = diagnostics
     detail["range"] = time_range

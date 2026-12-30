@@ -204,3 +204,30 @@ class AlertEvent(Base):
     notify_status = Column(String(32), nullable=False, default="skipped")  # sent | failed | skipped | pending
     notify_error = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=utcnow, index=True)
+
+
+class MaintenanceWindow(Base):
+    __tablename__ = "maintenance_windows"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(128), nullable=False)
+    selector_json = Column(Text, nullable=False, default="{}")
+    starts_at = Column(DateTime, nullable=False, default=utcnow)
+    ends_at = Column(DateTime, nullable=False, index=True)
+    reason = Column(String(256), nullable=False, default="")
+    created_by = Column(String(64), nullable=False, default="admin")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+
+    @property
+    def selector(self) -> Dict[str, str]:
+        try:
+            parsed = json.loads(self.selector_json or "{}")
+            return {str(k): str(v) for k, v in parsed.items()} if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+
+    @selector.setter
+    def selector(self, value: Dict[str, Any]) -> None:
+        clean = {str(k): str(v) for k, v in (value or {}).items() if str(v).strip() != ""}
+        self.selector_json = json.dumps(clean, ensure_ascii=False, sort_keys=True)

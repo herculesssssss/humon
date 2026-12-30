@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
   Bell,
+  ChevronDown,
   Clock,
   Database,
   Globe,
@@ -80,6 +81,10 @@ export const App: React.FC = () => {
   const [activeAlertCount, setActiveAlertCount] = useState(0);
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(initialUrl.assetId);
   const [refreshing, setRefreshing] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [reloadingCfg, setReloadingCfg] = useState(false);
+  const [reloadMsg, setReloadMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -199,6 +204,24 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [user, refreshSec, refreshData]);
 
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModeMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [modeMenuOpen]);
+
   const handleToggleLabel = useCallback((kv: string) => {
     setLabelFilter((prev) => (prev === kv ? "" : kv));
   }, []);
@@ -206,6 +229,25 @@ export const App: React.FC = () => {
   const handleLogout = () => {
     setStoredToken(null);
     setUser(null);
+  };
+
+  const handleReloadConfig = async () => {
+    setReloadingCfg(true);
+    try {
+      const res = await api.reloadConfig();
+      setReloadMsg({
+        ok: true,
+        text: `${t("topbar.reloadOk")} (${res.stats.assets} assets / ${res.stats.rules} rules)`,
+      });
+      setModeMenuOpen(false);
+      await refreshData();
+      window.setTimeout(() => setReloadMsg(null), 3500);
+    } catch (err) {
+      setReloadMsg({ ok: false, text: (err as Error).message });
+      window.setTimeout(() => setReloadMsg(null), 5000);
+    } finally {
+      setReloadingCfg(false);
+    }
   };
 
   if (!authReady) {
@@ -322,10 +364,47 @@ export const App: React.FC = () => {
               Humon
             </span>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#dfdfdf] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#525252]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-            {collectorMode}
-          </span>
+          <div className="relative" ref={modeMenuRef}>
+            <button
+              type="button"
+              onClick={() => setModeMenuOpen((v) => !v)}
+              title={t("topbar.runtimeMode")}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                modeMenuOpen
+                  ? "border-[#111111] bg-white text-[#111111]"
+                  : "border-[#dfdfdf] bg-white text-[#525252] hover:border-[#b5b5b5] hover:text-[#111111]"
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+              <span>{collectorMode}</span>
+              <ChevronDown className="h-3 w-3 opacity-60" />
+            </button>
+
+            {modeMenuOpen && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-52 rounded-[10px] border border-[#dfdfdf] bg-white p-3 shadow-level-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#6b7280]">{t("topbar.runtimeMode")}</span>
+                  <span className="font-mono font-medium text-[#111111]">{collectorMode}</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#6b7280]">
+                  {t("topbar.reloadHint")}
+                </p>
+                <div className="mt-3 border-t border-[#ededed] pt-2.5">
+                  <button
+                    type="button"
+                    disabled={reloadingCfg}
+                    onClick={handleReloadConfig}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-[6px] border border-[#dfdfdf] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#111111] transition-colors hover:border-[#111111] hover:bg-white disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${reloadingCfg ? "animate-spin text-[#16a34a]" : ""}`}
+                    />
+                    <span>{t("topbar.reloadConfig")}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* 侧边栏快捷搜索触发器 */}
@@ -492,6 +571,25 @@ export const App: React.FC = () => {
         {/* 主内容区 */}
         <main className="flex-1 overflow-y-auto bg-white">
           <div className="mx-auto max-w-[1400px] px-6 py-6">
+            {reloadMsg && (
+              <div
+                className={`mb-5 flex items-center justify-between gap-3 rounded-[8px] border px-4 py-2.5 text-[13px] ${
+                  reloadMsg.ok
+                    ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
+                    : "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                }`}
+              >
+                <span>{reloadMsg.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setReloadMsg(null)}
+                  className="text-xs opacity-70 hover:opacity-100"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {fetchError && (
               <div className="mb-5 flex items-center justify-between gap-3 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-[13px] text-[#b91c1c]">
                 <div className="flex items-center gap-2">
@@ -557,6 +655,7 @@ export const App: React.FC = () => {
         onClose={() => setCmdOpen(false)}
         onNavigate={(next) => setTab(next)}
         onSelectAsset={(id) => setSelectedAssetId(id)}
+        onReloadConfig={handleReloadConfig}
       />
 
       {/* Agent 接入向导弹窗 */}

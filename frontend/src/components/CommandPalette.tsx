@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Bell, CornerDownLeft, Database, Globe, Search, Server, X } from "lucide-react";
+import { Activity, Bell, CornerDownLeft, Database, Globe, RefreshCw, Search, Server, X } from "lucide-react";
 import { api, AssetItem } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { StatusBadge } from "./StatusBadge";
@@ -11,10 +11,12 @@ interface CommandPaletteProps {
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
   onSelectAsset: (assetId: number) => void;
+  onReloadConfig?: () => void;
 }
 
 type PaletteEntry =
   | { kind: "page"; id: string; tab: NavTab; label: string; icon: React.ReactNode }
+  | { kind: "action"; id: string; label: string; keywords: string; icon: React.ReactNode; run: () => void }
   | { kind: "asset"; id: string; asset: AssetItem };
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -22,6 +24,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   onNavigate,
   onSelectAsset,
+  onReloadConfig,
 }) => {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -54,11 +57,36 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     [t]
   );
 
-  const { matchedPages, matchedAssets, flatEntries } = useMemo(() => {
+  const actionEntries: PaletteEntry[] = useMemo(
+    () =>
+      onReloadConfig
+        ? [
+            {
+              kind: "action",
+              id: "act-reload-config",
+              label: t("topbar.reloadConfig"),
+              keywords: "reload config yaml sync 重载 配置 同步",
+              icon: <RefreshCw className="h-4 w-4" />,
+              run: onReloadConfig,
+            },
+          ]
+        : [],
+    [onReloadConfig, t]
+  );
+
+  const { matchedPages, matchedActions, matchedAssets, flatEntries } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const pages = q
       ? pageEntries.filter((p) => p.kind === "page" && p.label.toLowerCase().includes(q))
       : pageEntries;
+
+    const actions = q
+      ? actionEntries.filter(
+          (a) =>
+            a.kind === "action" &&
+            (a.label.toLowerCase().includes(q) || a.keywords.toLowerCase().includes(q))
+        )
+      : actionEntries;
 
     const filteredAssets = assets
       .filter((a) => {
@@ -75,10 +103,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return {
       matchedPages: pages,
+      matchedActions: actions,
       matchedAssets: filteredAssets,
-      flatEntries: [...pages, ...filteredAssets],
+      flatEntries: [...pages, ...actions, ...filteredAssets],
     };
-  }, [query, pageEntries, assets]);
+  }, [query, pageEntries, actionEntries, assets]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -88,6 +117,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (!entry) return;
     if (entry.kind === "page") {
       onNavigate(entry.tab);
+    } else if (entry.kind === "action") {
+      entry.run();
     } else {
       onSelectAsset(entry.asset.id);
     }
@@ -194,6 +225,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 </div>
               )}
 
+              {matchedActions.length > 0 && (
+                <div>
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[#6b7280]">
+                    {t("cmd.section.actions")}
+                  </div>
+                  {matchedActions.map((entry, localIdx) => {
+                    if (entry.kind !== "action") return null;
+                    const globalIdx = matchedPages.length + localIdx;
+                    const active = globalIdx === activeIdx;
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onMouseEnter={() => setActiveIdx(globalIdx)}
+                        onClick={() => executeEntry(entry)}
+                        className={`flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-left text-[13px] transition-colors ${
+                          active ? "bg-[#f5f5f5] font-medium text-[#111111]" : "text-[#262626]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span className={active ? "text-[#16a34a]" : "text-[#6b7280]"}>
+                            {entry.icon}
+                          </span>
+                          <span>{entry.label}</span>
+                        </span>
+                        {active && <CornerDownLeft className="h-3.5 w-3.5 text-[#6b7280]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {matchedAssets.length > 0 && (
                 <div>
                   <div className="px-2.5 py-1 text-[11px] font-medium text-[#6b7280]">
@@ -201,7 +264,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   </div>
                   {matchedAssets.map((entry, localIdx) => {
                     if (entry.kind !== "asset") return null;
-                    const globalIdx = matchedPages.length + localIdx;
+                    const globalIdx = matchedPages.length + matchedActions.length + localIdx;
                     const active = globalIdx === activeIdx;
                     const { asset } = entry;
                     return (

@@ -73,8 +73,79 @@ def format_wecom_markdown(
     return "\n".join(lines)
 
 
+def format_plain_markdown(
+    items: List[AlertNotificationItem], public_base_url: str
+) -> Tuple[str, str]:
+    """生成适用于钉钉 / 飞书的标题与纯 Markdown 文本（不含企微专属 font 标签）。"""
+    base = public_base_url.rstrip("/")
+    first = items[0]
+    is_resolved = first.event_type == "resolved"
+    prefix = "✅ [恢复]" if is_resolved else "🚨 [告警]"
+
+    if len(items) == 1:
+        title = f"{prefix} Humon · {first.rule_name}"
+        labels_str = ", ".join(f"{k}={v}" for k, v in sorted(first.labels.items())) or "-"
+        ts_str = first.occurred_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        body = (
+            f"### {title}\n"
+            f"- **级别**：{first.severity.upper()} | **环境**：{first.env_code}\n"
+            f"- **资产**：{first.asset_name} ({first.asset_target or '-'})\n"
+            f"- **指标**：{first.metric_name} = **{first.value:.2f}** (阈值 `{first.operator} {first.threshold}`)\n"
+            f"- **标签**：{labels_str}\n"
+            f"- **时间**：{ts_str}\n"
+            f"- [查看 Humon 监控面板]({base}/alerts)"
+        )
+        return title, body
+
+    title = f"{prefix} Humon 合并通知（{len(items)} 条 · {first.env_code}）"
+    crit_cnt = sum(1 for i in items if i.severity == "critical")
+    warn_cnt = sum(1 for i in items if i.severity == "warning")
+    lines = [
+        f"### {title}",
+        f"- 级别汇总：Critical **{crit_cnt}** · Warning **{warn_cnt}**",
+    ]
+    for item in items[:8]:
+        lines.append(
+            f"- **{item.asset_name}** · {item.rule_name}: `{item.metric_name}` = **{item.value:.2f}** (`{item.operator} {item.threshold}`)"
+        )
+    if len(items) > 8:
+        lines.append(f"- ... 其余 {len(items) - 8} 条请前往面板查看")
+    lines.append(f"- [前往 Humon 告警中心]({base}/alerts)")
+    return title, "\n".join(lines)
+
+
+def format_webhook_payload(
+    items: List[AlertNotificationItem], public_base_url: str
+) -> Dict[str, object]:
+    first = items[0]
+    return {
+        "source": "humon",
+        "event_type": first.event_type,
+        "env": first.env_code,
+        "count": len(items),
+        "panel_url": f"{public_base_url.rstrip('/')}/alerts",
+        "items": [
+            {
+                "event_id": i.event_id,
+                "severity": i.severity,
+                "rule_name": i.rule_name,
+                "asset_id": i.asset_id,
+                "asset_name": i.asset_name,
+                "asset_target": i.asset_target,
+                "metric_name": i.metric_name,
+                "operator": i.operator,
+                "value": i.value,
+                "threshold": i.threshold,
+                "labels": i.labels,
+                "occurred_at": i.occurred_at.isoformat() + "Z",
+            }
+            for i in items
+        ],
+    }
+
+
 class WeComNotifier:
-    """企业微信群机器人 Webhook 推送客户端。"""
+    """多渠道 Webhook 推送客户端，统一支持企业微信、钉钉、飞书与通用 JSON Webhook。"""
 
     def __init__(
         self,
@@ -84,30 +155,147 @@ class WeComNotifier:
         self._timeout = timeout_seconds
         self._transport = transport
 
-    async def send_markdown(self, webhook_url: str, content: str) -> Tuple[bool, str]:
+    async def _post_payload(
+        self, webhook_url: str, payload: Dict[str, object], channel_type: str
+    ) -> Tuple[bool, str]:
         if not webhook_url.strip():
             return False, "Empty webhook URL"
-        payload = {"msgtype": "markdown", "markdown": {"content": content}}
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout, transport=self._transport
             ) as client:
                 resp = await client.post(webhook_url, json=payload)
                 resp.raise_for_status()
-                body = resp.json()
-                if isinstance(body, dict) and body.get("errcode", 0) != 0:
-                    return False, f"WeCom error {body.get('errcode')}: {body.get('errmsg', '')}"
+                if channel_type == "webhook":
+                    return True, ""
+                try:
+                    body = resp.json()
+                except ValueError:
+                    return True, ""
+                if isinstance(body, dict):
+                    if channel_type in ("wecom", "dingtalk") and body.get("errcode", 0) != 0:
+                        return (
+                            False,
+                            f"{channel_type} error {body.get('errcode')}: {body.get('errmsg', '')}",
+                        )
+                    if channel_type == "feishu":
+                        code = body.get("code", body.get("StatusCode", 0))
+                        if code != 0:
+                            msg = body.get("msg", body.get("StatusMessage", ""))
+                            return False, f"feishu error {code}: {msg}"
                 return True, ""
         except Exception as exc:
             return False, str(exc)
 
-    async def send_test(self, webhook_url: str, channel_name: str, public_base_url: str) -> Tuple[bool, str]:
+    async def send_markdown(self, webhook_url: str, content: str) -> Tuple[bool, str]:
+        payload: Dict[str, object] = {"msgtype": "markdown", "markdown": {"content": content}}
+        return await self._post_payload(webhook_url, payload, "wecom")
+
+    async def send_alert(
+        self,
+        channel_type: str,
+        webhook_url: str,
+        items: List[AlertNotificationItem],
+        public_base_url: str,
+    ) -> Tuple[bool, str]:
+        ctype = (channel_type or "wecom").lower()
+        if ctype == "wecom":
+            md = format_wecom_markdown(items, public_base_url)
+            return await self.send_markdown(webhook_url, md)
+        if ctype == "dingtalk":
+            title, text = format_plain_markdown(items, public_base_url)
+            payload: Dict[str, object] = {
+                "msgtype": "markdown",
+                "markdown": {"title": title, "text": text},
+            }
+            return await self._post_payload(webhook_url, payload, "dingtalk")
+        if ctype == "feishu":
+            title, text = format_plain_markdown(items, public_base_url)
+            first = items[0]
+            header_color = (
+                "green"
+                if first.event_type == "resolved"
+                else ("red" if first.severity == "critical" else "orange")
+            )
+            payload = {
+                "msg_type": "interactive",
+                "card": {
+                    "header": {
+                        "title": {"tag": "plain_text", "content": title},
+                        "template": header_color,
+                    },
+                    "elements": [{"tag": "markdown", "content": text}],
+                },
+            }
+            return await self._post_payload(webhook_url, payload, "feishu")
+        payload = format_webhook_payload(items, public_base_url)
+        return await self._post_payload(webhook_url, payload, "webhook")
+
+    async def send_test(
+        self,
+        webhook_url: str,
+        channel_name: str,
+        public_base_url: str,
+        channel_type: str = "wecom",
+    ) -> Tuple[bool, str]:
         now_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        md = (
-            f"### 🐾 Humon 告警通道测试\n"
-            f"> **通道名称**：{channel_name}\n"
-            f"> **状态**：<font color=\"info\">连通性正常</font>\n"
-            f"> **时间**：{now_str}\n"
-            f"> [打开 Humon 监控面板]({public_base_url.rstrip('/')})"
+        ctype = (channel_type or "wecom").lower()
+        base = public_base_url.rstrip("/")
+
+        if ctype == "wecom":
+            md = (
+                f"### 🐾 Humon 告警通道测试\n"
+                f"> **通道名称**：{channel_name}\n"
+                f'> **状态**：<font color="info">连通性正常</font>\n'
+                f"> **时间**：{now_str}\n"
+                f"> [打开 Humon 监控面板]({base})"
+            )
+            return await self.send_markdown(webhook_url, md)
+
+        if ctype == "dingtalk":
+            text = (
+                f"### 🐾 Humon 告警通道测试\n"
+                f"- **通道名称**：{channel_name}\n"
+                f"- **状态**：连通性正常\n"
+                f"- **时间**：{now_str}\n"
+                f"- [打开 Humon 监控面板]({base})"
+            )
+            return await self._post_payload(
+                webhook_url,
+                {"msgtype": "markdown", "markdown": {"title": "Humon 告警通道测试", "text": text}},
+                "dingtalk",
+            )
+
+        if ctype == "feishu":
+            text = (
+                f"**通道名称**：{channel_name}\n"
+                f"**状态**：连通性正常\n"
+                f"**时间**：{now_str}\n"
+                f"[打开 Humon 监控面板]({base})"
+            )
+            return await self._post_payload(
+                webhook_url,
+                {
+                    "msg_type": "interactive",
+                    "card": {
+                        "header": {
+                            "title": {"tag": "plain_text", "content": "🐾 Humon 告警通道测试"},
+                            "template": "green",
+                        },
+                        "elements": [{"tag": "markdown", "content": text}],
+                    },
+                },
+                "feishu",
+            )
+
+        return await self._post_payload(
+            webhook_url,
+            {
+                "source": "humon",
+                "event_type": "test",
+                "channel_name": channel_name,
+                "panel_url": base,
+                "timestamp": now_str,
+            },
+            "webhook",
         )
-        return await self.send_markdown(webhook_url, md)

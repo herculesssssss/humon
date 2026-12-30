@@ -8,16 +8,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
+import yaml
 
-from app.auth import hash_password
+from app.auth import get_current_user, get_db, hash_password
 from app.collectors.mock import MockCollector
 from app.collectors.mysql import MySQLCollector, MySQLExporterCollector
 from app.collectors.node_exporter import NodeExporterCollector
+from app.collectors.probe import ProbeCollector, SpringActuatorCollector
+from app.collectors.redis_collector import RedisCollector
 from app.config import Settings, load_yaml_config
 from app.db import Base, create_db_engine, create_session_factory
 from app.models import AlertRule, User, utcnow
@@ -147,6 +150,9 @@ def create_app(
     node_exporter_collector = NodeExporterCollector()
     mysql_collector = MySQLCollector.from_yaml(yaml_data)
     mysqld_exporter_collector = MySQLExporterCollector.from_yaml(yaml_data)
+    redis_collector = RedisCollector.from_yaml(yaml_data)
+    probe_collector = ProbeCollector.from_yaml(yaml_data)
+    spring_actuator_collector = SpringActuatorCollector.from_yaml(yaml_data)
     notifier = wecom_notifier or WeComNotifier()
     alert_engine = AlertEngine(
         notifier=notifier,
@@ -175,6 +181,9 @@ def create_app(
                         await node_exporter_collector.collect_once(db, metric_store)
                         await mysql_collector.collect_once(db, metric_store)
                         await mysqld_exporter_collector.collect_once(db, metric_store)
+                        await redis_collector.collect_once(db, metric_store)
+                        await probe_collector.collect_once(db, metric_store)
+                        await spring_actuator_collector.collect_once(db, metric_store)
                     check_agent_heartbeats(db, metric_store)
                     alert_engine.evaluate(db, metric_store)
                     await alert_engine.flush_due_batches(db)
@@ -217,6 +226,9 @@ def create_app(
     app.state.node_exporter_collector = node_exporter_collector
     app.state.mysql_collector = mysql_collector
     app.state.mysqld_exporter_collector = mysqld_exporter_collector
+    app.state.redis_collector = redis_collector
+    app.state.probe_collector = probe_collector
+    app.state.spring_actuator_collector = spring_actuator_collector
     app.state.wecom_notifier = notifier
     app.state.alert_engine = alert_engine
 
@@ -234,6 +246,37 @@ def create_app(
             "status": "ok",
             "app": cfg.app_name,
             "collector_mode": cfg.collector_mode,
+        }
+
+    @app.post("/api/system/reload", tags=["system"])
+    def reload_config(
+        _user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> Dict[str, Any]:
+        """在线校验并热重载 config.yaml，无需重启服务端即可同步新目标与规则。"""
+        try:
+            fresh_yaml = load_yaml_config(cfg.config_path)
+        except yaml.YAMLError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid YAML syntax: {exc}",
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Failed to read config: {exc}",
+            )
+
+        stats = sync_declarative_config(db, fresh_yaml)
+        mysql_collector.reload_from_yaml(fresh_yaml)
+        mysqld_exporter_collector.reload_from_yaml(fresh_yaml)
+        redis_collector.reload_from_yaml(fresh_yaml)
+        probe_collector.reload_from_yaml(fresh_yaml)
+        spring_actuator_collector.reload_from_yaml(fresh_yaml)
+        return {
+            "status": "reloaded",
+            "config_path": cfg.config_path,
+            "stats": stats,
         }
 
     app.include_router(auth_router.router)

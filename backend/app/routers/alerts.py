@@ -14,6 +14,7 @@ from app.models import (
     AlertState,
     Asset,
     Environment,
+    MaintenanceWindow,
     NotificationChannel,
     User,
     utcnow,
@@ -38,9 +39,16 @@ class AlertRuleIn(BaseModel):
 
 class ChannelIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    channel_type: str = Field("wecom", pattern="^wecom$")
+    channel_type: str = Field("wecom", pattern="^(wecom|dingtalk|feishu|webhook)$")
     webhook_url: str = Field(..., min_length=8, max_length=512)
     is_enabled: bool = True
+
+
+class MaintenanceWindowIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    selector: Dict[str, str] = Field(default_factory=dict)
+    duration_minutes: int = Field(60, ge=5, le=10080)
+    reason: str = Field("", max_length=256)
 
 
 class SilenceRequest(BaseModel):
@@ -67,10 +75,15 @@ def _serialize_rule(rule: AlertRule) -> Dict[str, Any]:
 
 
 def _mask_webhook(url: str) -> str:
-    if "key=" in url:
-        prefix, key = url.split("key=", 1)
-        if len(key) > 8:
-            return f"{prefix}key={key[:4]}****{key[-4:]}"
+    for param in ("key=", "access_token="):
+        if param in url:
+            prefix, secret = url.split(param, 1)
+            if len(secret) > 8:
+                return f"{prefix}{param}{secret[:4]}****{secret[-4:]}"
+    if "/hook/" in url:
+        prefix, secret = url.split("/hook/", 1)
+        if len(secret) > 8:
+            return f"{prefix}/hook/{secret[:4]}****{secret[-4:]}"
     return url
 
 
@@ -445,5 +458,75 @@ async def test_channel(
         webhook_url=ch.webhook_url,
         channel_name=ch.name,
         public_base_url=request.app.state.settings.public_base_url,
+        channel_type=ch.channel_type,
     )
     return {"ok": ok, "error": err}
+
+
+def _serialize_window(win: MaintenanceWindow, now: dt.datetime) -> Dict[str, Any]:
+    active_now = win.is_active and win.starts_at <= now < win.ends_at
+    return {
+        "id": win.id,
+        "name": win.name,
+        "selector": win.selector,
+        "starts_at": win.starts_at.isoformat() + "Z",
+        "ends_at": win.ends_at.isoformat() + "Z",
+        "reason": win.reason,
+        "created_by": win.created_by,
+        "is_active": win.is_active,
+        "active_now": active_now,
+        "created_at": win.created_at.isoformat() + "Z" if win.created_at else None,
+    }
+
+
+@router.get("/maintenance")
+def list_maintenance_windows(
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    now = utcnow()
+    rows = (
+        db.query(MaintenanceWindow)
+        .filter(MaintenanceWindow.is_active.is_(True), MaintenanceWindow.ends_at > now)
+        .order_by(MaintenanceWindow.ends_at.asc())
+        .all()
+    )
+    return [_serialize_window(w, now) for w in rows]
+
+
+@router.post("/maintenance", status_code=status.HTTP_201_CREATED)
+def create_maintenance_window(
+    payload: MaintenanceWindowIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    now = utcnow()
+    win = MaintenanceWindow(
+        name=payload.name.strip(),
+        starts_at=now,
+        ends_at=now + dt.timedelta(minutes=payload.duration_minutes),
+        reason=payload.reason.strip(),
+        created_by=current_user.username,
+        is_active=True,
+    )
+    win.selector = payload.selector
+    db.add(win)
+    db.commit()
+    db.refresh(win)
+    return _serialize_window(win, now)
+
+
+@router.delete("/maintenance/{window_id}")
+def delete_maintenance_window(
+    window_id: int,
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    win = db.query(MaintenanceWindow).filter(MaintenanceWindow.id == window_id).first()
+    if win is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Maintenance window not found"
+        )
+    win.is_active = False
+    db.commit()
+    return {"status": "ended"}

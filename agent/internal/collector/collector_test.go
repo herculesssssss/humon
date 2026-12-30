@@ -48,6 +48,23 @@ func TestHostCollectorCollectsCoreMetrics(t *testing.T) {
 		t.Errorf("expected auto-discovered infra.disk.usage_pct, got %+v", autoByName)
 	}
 
+	// 验证关键进程存活监控（缺失进程应上报 0）
+	procCollector := NewHostCollector("/", "nonexistent-humon-proc-xyz")
+	procMetrics, err := procCollector.Collect(ctx)
+	if err != nil {
+		t.Fatalf("proc watch collect failed: %v", err)
+	}
+	procByName := make(map[string]float64)
+	for _, m := range procMetrics {
+		procByName[m.Name] = m.Value
+	}
+	if v, ok := procByName["infra.proc.up[nonexistent-humon-proc-xyz]"]; !ok || v != 0 {
+		t.Errorf("expected missing watched proc to report 0, got %+v", procByName)
+	}
+	if v, ok := procByName["infra.proc.up"]; !ok || v != 0 {
+		t.Errorf("expected aggregate infra.proc.up=0 when a watched proc is missing, got %+v", procByName)
+	}
+
 	// 第二次采集应包含相邻差值计算的网络吞吐指标
 	second, err := c.Collect(ctx)
 	if err != nil {

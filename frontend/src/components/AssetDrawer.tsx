@@ -20,7 +20,9 @@ import {
   getMetricLabel,
   getMetricMeta,
   isPerMountDiskMetric,
+  isPerProcMetric,
   parseDiskPartitions,
+  parseWatchedProcesses,
 } from "../utils/metricsMeta";
 import { ServiceLogsPanel } from "./ServiceLogsPanel";
 import { MiniBar, StatusBadge } from "./StatusBadge";
@@ -142,12 +144,15 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   };
 
   const diskPartitions = detail?.category === "infra" ? parseDiskPartitions(detail.metrics) : [];
+  const watchedProcs = detail?.category === "infra" ? parseWatchedProcesses(detail.metrics) : [];
+  const sslExpiryDays = detail?.metrics["http.ssl.expiry_days"]?.value;
 
   const seriesEntries = Object.entries(detail?.series || {}).filter(
     ([name]) =>
       !name.endsWith(".up") &&
       name !== "service.restarts.1h" &&
       !isPerMountDiskMetric(name) &&
+      !isPerProcMetric(name) &&
       (!hasReplication ||
         (name !== "db.replication.io_running" && name !== "db.replication.sql_running"))
   );
@@ -288,8 +293,65 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                       MySQL {detail.diagnostics.mysql_version}
                     </span>
                   )}
+                  {detail.diagnostics?.redis_version && (
+                    <span className="ml-auto rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-xs tabular-nums text-[#525252]">
+                      Redis {detail.diagnostics.redis_version}
+                    </span>
+                  )}
+                  {sslExpiryDays !== undefined && (
+                    <span
+                      title={detail.diagnostics?.ssl_expires_at || ""}
+                      className={`ml-auto rounded-[4px] border px-2 py-0.5 text-xs font-medium tabular-nums ${
+                        sslExpiryDays < 7
+                          ? "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                          : sslExpiryDays < 15
+                          ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                          : "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
+                      }`}
+                    >
+                      {t("ssl.expiry")} {sslExpiryDays.toFixed(0)} {t("ssl.days")}
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {/* 关键进程存活状态（Go Agent 配置 --watch-procs 时展示） */}
+              {watchedProcs.length > 0 && (
+                <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+                  <div className="flex items-center justify-between border-b border-[#ededed] bg-[#fafafa] px-4 py-2.5">
+                    <span className="text-[13px] font-semibold text-[#111111]">
+                      {t("proc.title")}
+                    </span>
+                    <span className="text-xs tabular-nums text-[#6b7280]">
+                      {watchedProcs.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2 p-4">
+                    {watchedProcs.map((proc) => (
+                      <div
+                        key={proc.name}
+                        className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2.5 py-1 text-xs font-medium ${
+                          proc.up
+                            ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
+                            : "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            proc.up ? "bg-[#22c55e]" : "bg-[#ef4444]"
+                          }`}
+                        />
+                        <span className="font-mono">{proc.name}</span>
+                        <span className="tabular-nums opacity-80">
+                          {proc.up
+                            ? `${t("proc.running")}${proc.count ? ` (${proc.count})` : ""}`
+                            : t("proc.stopped")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* 磁盘分区明细（区分系统盘与数据盘） */}
               {diskPartitions.length > 0 && (

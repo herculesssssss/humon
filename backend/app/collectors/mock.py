@@ -316,6 +316,9 @@ class MockCollector:
                 (f"infra.disk.usage_pct[{data_mount}]", data_pct, "%"),
                 (f"infra.disk.used_gb[{data_mount}]", data_total_gb * data_pct / 100.0, "GB"),
                 (f"infra.disk.total_gb[{data_mount}]", data_total_gb, "GB"),
+                ("infra.disk.inode_pct", round(max(6.0, root_pct * 0.45), 2), "%"),
+                ("infra.disk.io_util_pct", round(max(2.0, 14.0 + abs(wave) * 18.0), 2), "%"),
+                ("infra.disk.iops", round(max(10.0, 180.0 + abs(wave) * 140.0), 2), "/s"),
                 ("infra.load.1m", load_1m, ""),
                 ("infra.net.rx_kbps", rx_kbps, "kbps"),
                 ("infra.net.tx_kbps", tx_kbps, "kbps"),
@@ -344,6 +347,14 @@ class MockCollector:
                         ("db.threads.running", threads_running, ""),
                         ("db.locks.waiting", 0.0, ""),
                         ("db.deadlocks.rate", 0.0, "/m"),
+                    ]
+                )
+            else:
+                raw.extend(
+                    [
+                        ("db.mem.usage_pct", round(max(15.0, min(92.0, 54.0 + wave * 6.0)), 2), "%"),
+                        ("db.mem.frag_ratio", round(1.08 + abs(wave) * 0.08, 2), ""),
+                        ("db.blocked_clients", 0.0, ""),
                     ]
                 )
             # 仅真正配置了主从的从库上报复制状态与延迟指标，单机/主库/Redis 不产生主从指标
@@ -557,12 +568,16 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
             metrics.get("infra.cpu.usage_pct", 0.0) >= 85.0
             or metrics.get("infra.mem.usage_pct", 0.0) >= 90.0
             or metrics.get("infra.disk.usage_pct", 0.0) >= 90.0
+            or metrics.get("infra.disk.inode_pct", 0.0) >= 90.0
+            or ("infra.proc.up" in metrics and metrics["infra.proc.up"] < 1.0)
         ):
             return "critical"
         if (
             metrics.get("infra.cpu.usage_pct", 0.0) >= 70.0
             or metrics.get("infra.mem.usage_pct", 0.0) >= 80.0
             or metrics.get("infra.disk.usage_pct", 0.0) >= 80.0
+            or metrics.get("infra.disk.inode_pct", 0.0) >= 80.0
+            or metrics.get("infra.disk.io_util_pct", 0.0) >= 90.0
         ):
             return "warning"
         return "healthy"
@@ -572,6 +587,7 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
             return "down"
         if (
             metrics.get("db.connections.usage_pct", 0.0) >= 85.0
+            or metrics.get("db.mem.usage_pct", 0.0) >= 90.0
             or metrics.get("db.replication.lag_s", 0.0) >= 10.0
             or metrics.get("db.locks.waiting", 0.0) >= 10.0
             or (
@@ -586,9 +602,11 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
             return "critical"
         if (
             metrics.get("db.connections.usage_pct", 0.0) >= 70.0
+            or metrics.get("db.mem.usage_pct", 0.0) >= 80.0
             or metrics.get("db.replication.lag_s", 0.0) >= 3.0
             or metrics.get("db.slow_queries.rate", 0.0) >= 10.0
             or metrics.get("db.locks.waiting", 0.0) >= 3.0
+            or metrics.get("db.blocked_clients", 0.0) >= 5.0
             or ("db.cache.hit_pct" in metrics and metrics["db.cache.hit_pct"] < 85.0)
         ):
             return "warning"
@@ -599,11 +617,15 @@ def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
     if (
         metrics.get("http.error.rate_pct", 0.0) >= 5.0
         or metrics.get("http.latency.p95_ms", 0.0) >= 500.0
+        or metrics.get("jvm.heap.usage_pct", 0.0) >= 90.0
+        or ("http.ssl.expiry_days" in metrics and metrics["http.ssl.expiry_days"] < 7.0)
     ):
         return "critical"
     if (
         metrics.get("http.error.rate_pct", 0.0) >= 1.5
         or metrics.get("http.latency.p95_ms", 0.0) >= 250.0
+        or metrics.get("jvm.heap.usage_pct", 0.0) >= 80.0
+        or ("http.ssl.expiry_days" in metrics and metrics["http.ssl.expiry_days"] < 15.0)
     ):
         return "warning"
     return "healthy"

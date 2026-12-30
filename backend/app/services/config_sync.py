@@ -17,6 +17,11 @@ def sanitize_asset_target(raw_target: str, item: Dict[str, Any]) -> str:
             host = str(mysql_cfg["host"]).strip()
             port = int(mysql_cfg.get("port", 3306))
             return f"{host}:{port}"
+        redis_cfg = item.get("redis")
+        if isinstance(redis_cfg, dict) and redis_cfg.get("host"):
+            host = str(redis_cfg["host"]).strip()
+            port = int(redis_cfg.get("port", 6379))
+            return f"{host}:{port}"
         return ""
 
     if "://" in target:
@@ -24,6 +29,9 @@ def sanitize_asset_target(raw_target: str, item: Dict[str, Any]) -> str:
         host = parsed.hostname or ""
         if parsed.scheme in ("mysql", "mysql+pymysql"):
             port = parsed.port or 3306
+            return f"{host}:{port}" if host else ""
+        if parsed.scheme in ("redis", "rediss"):
+            port = parsed.port or 6379
             return f"{host}:{port}" if host else ""
         if parsed.username or parsed.password:
             netloc = f"{host}:{parsed.port}" if parsed.port else host

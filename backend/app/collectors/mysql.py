@@ -225,6 +225,11 @@ class MySQLCollector:
 
     @classmethod
     def from_yaml(cls, yaml_data: Dict[str, Any]) -> "MySQLCollector":
+        inst = cls()
+        inst.reload_from_yaml(yaml_data)
+        return inst
+
+    def reload_from_yaml(self, yaml_data: Dict[str, Any]) -> None:
         configs: Dict[str, MySQLTargetConfig] = {}
         assets_cfg = yaml_data.get("assets") if isinstance(yaml_data, dict) else None
         if isinstance(assets_cfg, list):
@@ -239,7 +244,7 @@ class MySQLCollector:
                 cfg = _parse_mysql_target_config(item)
                 if cfg is not None:
                     configs[asset_key] = cfg
-        return cls(target_configs=configs)
+        self._configs = configs
 
     def get_diagnostics(self, asset_key: str) -> Dict[str, str]:
         return dict(self._diagnostics.get(asset_key, {}))
@@ -514,6 +519,11 @@ class MySQLExporterCollector:
 
     @classmethod
     def from_yaml(cls, yaml_data: Dict[str, Any], timeout_seconds: float = 5.0) -> "MySQLExporterCollector":
+        inst = cls(timeout_seconds=timeout_seconds)
+        inst.reload_from_yaml(yaml_data)
+        return inst
+
+    def reload_from_yaml(self, yaml_data: Dict[str, Any]) -> None:
         urls: Dict[str, str] = {}
         assets_cfg = yaml_data.get("assets") if isinstance(yaml_data, dict) else None
         if isinstance(assets_cfg, list):
@@ -526,7 +536,7 @@ class MySQLExporterCollector:
                 raw_target = str(item.get("target") or "").strip()
                 if asset_key and raw_target:
                     urls[asset_key] = raw_target
-        return cls(timeout_seconds=timeout_seconds, scrape_urls=urls)
+        self._scrape_urls = urls
 
     def get_diagnostics(self, asset_key: str) -> Dict[str, str]:
         return dict(self._diagnostics.get(asset_key, {}))

@@ -26,7 +26,7 @@ func main() {
 		target = collector.DetectPrimaryIP()
 	}
 	labels := collector.DefaultLabels(cfg.Labels)
-	hostCollector := collector.NewHostCollector(cfg.DiskPath)
+	hostCollector := collector.NewHostCollector(cfg.DiskPath, cfg.WatchProcs...)
 	pushClient := sender.NewClient(cfg.ServerURL, cfg.Token)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

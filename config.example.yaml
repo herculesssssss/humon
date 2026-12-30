@@ -64,6 +64,61 @@ assets: []
 #    labels:
 #      engine: mysql
 #      role: replica
+#
+#  # Direct Redis Pull (zero external dependencies, pure RESP INFO + replication)
+#  - asset_key: prod-redis-cache
+#    env: prod
+#    category: db
+#    asset_type: redis
+#    name: redis-cache-01
+#    collector_type: redis
+#    target: 10.0.0.24:6379
+#    redis:
+#      password: ${REDIS_PROD_PASS}
+#      connect_timeout: 5
+#      ssl: false
+#    labels:
+#      engine: redis
+#      role: cache
+#
+#  # HTTP/HTTPS Blackbox Probe (latency, status code, error rate, SSL cert expiry days)
+#  - asset_key: prod-api-gw
+#    env: prod
+#    category: service
+#    asset_type: http
+#    name: api-gateway
+#    collector_type: http_probe
+#    target: https://api.example.com/health
+#    probe:
+#      method: GET
+#      expected_status: 200
+#      timeout_seconds: 5
+#      check_ssl: true
+#    labels:
+#      team: platform
+#
+#  # TCP Port Probe (internal RPC / message broker port liveness)
+#  - asset_key: prod-mq-port
+#    env: prod
+#    category: service
+#    asset_type: tcp
+#    name: rabbitmq-5672
+#    collector_type: tcp_probe
+#    target: 10.0.0.30:5672
+#    labels:
+#      team: platform
+#
+#  # Spring Boot Actuator Prometheus Pull (JVM heap, GC pause, threads, HTTP rate/errors)
+#  - asset_key: prod-order-java
+#    env: prod
+#    category: service
+#    asset_type: java
+#    name: order-service
+#    collector_type: spring_actuator
+#    target: http://10.0.0.35:8080/actuator/prometheus
+#    labels:
+#      runtime: java
+#      team: commerce
 
 # Example declarative alert rules using Label Selectors
 alert_rules:
@@ -161,6 +216,36 @@ alert_rules:
     metric_name: db.locks.waiting
     operator: ">"
     threshold: 5
+    for_count: 2
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: HTTPS SSL Certificate Expiring
+    severity: warning
+    selector:
+      category: service
+    metric_name: http.ssl.expiry_days
+    operator: "<"
+    threshold: 15
+    for_count: 1
+    cooldown_seconds: 86400
+    is_enabled: true
+  - name: Critical Process Down
+    severity: critical
+    selector:
+      category: infra
+    metric_name: infra.proc.up
+    operator: "=="
+    threshold: 0
+    for_count: 1
+    cooldown_seconds: 300
+    is_enabled: true
+  - name: High JVM Heap Usage
+    severity: warning
+    selector:
+      category: service
+    metric_name: jvm.heap.usage_pct
+    operator: ">"
+    threshold: 85
     for_count: 2
     cooldown_seconds: 300
     is_enabled: true

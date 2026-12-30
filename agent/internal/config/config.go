@@ -25,9 +25,22 @@ type Config struct {
 	Labels           map[string]string
 	Interval         time.Duration
 	DiskPath         string
+	WatchProcs       []string
 	LogSources       []LogSourceSpec
 	LogFromBeginning bool
 	Once             bool
+}
+
+// ParseCSV 将逗号分隔列表解析为去空白切片。
+func ParseCSV(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(item)
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // ParseLogSources 将 "order-service=/data/logs/order/app.log,pay-service=/data/logs/pay/app.log" 解析为切片。
@@ -97,6 +110,7 @@ func Load(args []string) (Config, error) {
 	labelsRaw := fs.String("labels", envOrDefault("HUMON_LABELS", ""), "Comma-separated labels (e.g. role=api,zone=az-a)")
 	interval := fs.Duration("interval", defaultInterval, "Collection interval (minimum 5s)")
 	diskPath := fs.String("disk-path", envOrDefault("HUMON_DISK_PATH", ""), "Comma-separated mount paths to monitor (empty = auto-discover all real disks)")
+	watchProcsRaw := fs.String("watch-procs", envOrDefault("HUMON_WATCH_PROCS", ""), "Comma-separated critical process names to watch (e.g. java,nginx,mysqld)")
 	logSourcesRaw := fs.String("log-sources", envOrDefault("HUMON_LOG_SOURCES", ""), "Comma-separated local log files (e.g. order-service=/data/logs/order/app.log)")
 	logFromBeginning := fs.Bool("log-from-beginning", strings.EqualFold(envOrDefault("HUMON_LOG_FROM_BEGINNING", "false"), "true"), "Read existing log file content from offset 0 on first startup")
 	once := fs.Bool("once", false, "Collect and push once then exit")
@@ -115,6 +129,7 @@ func Load(args []string) (Config, error) {
 		Labels:           ParseLabels(*labelsRaw),
 		Interval:         *interval,
 		DiskPath:         strings.TrimSpace(*diskPath),
+		WatchProcs:       ParseCSV(*watchProcsRaw),
 		LogSources:       ParseLogSources(*logSourcesRaw),
 		LogFromBeginning: *logFromBeginning,
 		Once:             *once,

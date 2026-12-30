@@ -12,6 +12,7 @@ from app.models import (
     AlertState,
     Asset,
     Environment,
+    MaintenanceWindow,
     NotificationChannel,
     utcnow,
 )
@@ -122,6 +123,15 @@ class AlertEngine:
             .order_by(NotificationChannel.id.asc())
             .first()
         )
+        active_windows = (
+            db.query(MaintenanceWindow)
+            .filter(
+                MaintenanceWindow.is_active.is_(True),
+                MaintenanceWindow.starts_at <= current,
+                MaintenanceWindow.ends_at > current,
+            )
+            .all()
+        )
 
         stats = {"evaluated": 0, "fired": 0, "resolved": 0}
         for rule in rules:
@@ -156,7 +166,18 @@ class AlertEngine:
                 state.last_value = val
                 state.updated_at = current
 
-                silenced = state.silenced_until is not None and state.silenced_until > current
+                matched_window = next(
+                    (w for w in active_windows if matches_selector(eff_labels, w.selector)),
+                    None,
+                )
+                silenced = (
+                    state.silenced_until is not None and state.silenced_until > current
+                ) or matched_window is not None
+                suppress_reason = (
+                    f"maintenance: {matched_window.name}"
+                    if matched_window is not None
+                    else ("silenced" if silenced else "")
+                )
                 target_channel_id = rule.channel_id or (
                     default_channel.id if default_channel is not None else None
                 )
@@ -184,7 +205,7 @@ class AlertEngine:
                                 threshold=rule.threshold,
                                 message=f"{rule.metric_name} = {val:.2f} ({rule.operator} {rule.threshold})",
                                 notify_status=notify_status,
-                                notify_error="silenced" if silenced else "",
+                                notify_error=suppress_reason,
                                 created_at=current,
                             )
                             db.add(ev)
@@ -286,7 +307,7 @@ class AlertEngine:
                             threshold=rule.threshold,
                             message=f"Resolved: {rule.metric_name} = {val:.2f}",
                             notify_status=notify_status,
-                            notify_error="silenced" if silenced else "",
+                            notify_error=suppress_reason,
                             created_at=current,
                         )
                         db.add(ev)
@@ -352,8 +373,16 @@ class AlertEngine:
                     ev.notify_error = "No active notification channel"
                 continue
 
-            markdown = format_wecom_markdown(batch.items, self._public_base_url)
-            ok, err = await self._notifier.send_markdown(channel.webhook_url, markdown)
+            if hasattr(self._notifier, "send_alert"):
+                ok, err = await self._notifier.send_alert(
+                    channel.channel_type,
+                    channel.webhook_url,
+                    batch.items,
+                    self._public_base_url,
+                )
+            else:
+                markdown = format_wecom_markdown(batch.items, self._public_base_url)
+                ok, err = await self._notifier.send_markdown(channel.webhook_url, markdown)
             for ev in events:
                 ev.notify_status = "sent" if ok else "failed"
                 ev.notify_error = err

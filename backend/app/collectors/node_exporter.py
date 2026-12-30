@@ -82,6 +82,8 @@ class _CounterSnapshot:
     cpu_total: float
     net_rx_bytes: float
     net_tx_bytes: float
+    disk_io_time_s: Dict[str, float]
+    disk_iops_total: float
 
 
 def parse_prometheus_text(text: str) -> List[PromSample]:
@@ -115,6 +117,10 @@ class NodeExporterCollector:
     def __init__(self, timeout_seconds: float = 5.0) -> None:
         self._timeout = timeout_seconds
         self._prev: Dict[str, _CounterSnapshot] = {}
+        self._diagnostics: Dict[str, Dict[str, str]] = {}
+
+    def get_diagnostics(self, asset_key: str) -> Dict[str, str]:
+        return dict(self._diagnostics.get(asset_key, {}))
 
     def extract_metrics(
         self, asset_key: str, text: str, collected_at: Optional[dt.datetime] = None
@@ -132,7 +138,11 @@ class NodeExporterCollector:
         net_tx = 0.0
         fs_size: Dict[str, float] = {}
         fs_avail: Dict[str, float] = {}
+        fs_files: Dict[str, float] = {}
+        fs_files_free: Dict[str, float] = {}
         fs_device: Dict[str, str] = {}
+        disk_io_time_s: Dict[str, float] = {}
+        disk_iops_total = 0.0
 
         for s in samples:
             if s.name == "node_cpu_seconds_total":
@@ -153,7 +163,12 @@ class NodeExporterCollector:
                 dev = s.labels.get("device", "")
                 if dev and dev != "lo" and not dev.startswith(("veth", "docker", "br-")):
                     net_tx += s.value
-            elif s.name in ("node_filesystem_size_bytes", "node_filesystem_avail_bytes"):
+            elif s.name in (
+                "node_filesystem_size_bytes",
+                "node_filesystem_avail_bytes",
+                "node_filesystem_files",
+                "node_filesystem_files_free",
+            ):
                 fstype = s.labels.get("fstype", "")
                 mount = s.labels.get("mountpoint", "")
                 if _is_ignored_mount(mount, fstype):
@@ -162,8 +177,24 @@ class NodeExporterCollector:
                     fs_device[mount] = s.labels["device"]
                 if s.name == "node_filesystem_size_bytes":
                     fs_size[mount] = s.value
-                else:
+                elif s.name == "node_filesystem_avail_bytes":
                     fs_avail[mount] = s.value
+                elif s.name == "node_filesystem_files":
+                    fs_files[mount] = s.value
+                else:
+                    fs_files_free[mount] = s.value
+            elif s.name in (
+                "node_disk_io_time_seconds_total",
+                "node_disk_reads_completed_total",
+                "node_disk_writes_completed_total",
+            ):
+                dev = s.labels.get("device", "")
+                if not dev or dev.startswith(("loop", "ram", "sr", "fd")):
+                    continue
+                if s.name == "node_disk_io_time_seconds_total":
+                    disk_io_time_s[dev] = s.value
+                else:
+                    disk_iops_total += s.value
 
         results: List[Tuple[str, float, str]] = [("infra.node.up", 1.0, "")]
 
@@ -174,6 +205,8 @@ class NodeExporterCollector:
             cpu_total=cpu_total,
             net_rx_bytes=net_rx,
             net_tx_bytes=net_tx,
+            disk_io_time_s=disk_io_time_s,
+            disk_iops_total=disk_iops_total,
         )
         self._prev[asset_key] = curr
 
@@ -195,6 +228,17 @@ class NodeExporterCollector:
                     results.append(
                         ("infra.net.tx_kbps", round((tx_delta * 8.0) / dt_sec / 1000.0, 2), "kbps")
                     )
+                if curr.disk_io_time_s and prev.disk_io_time_s:
+                    io_utils: List[float] = []
+                    for dev, cur_io in curr.disk_io_time_s.items():
+                        prev_io = prev.disk_io_time_s.get(dev)
+                        if prev_io is not None and cur_io >= prev_io:
+                            io_utils.append(min(100.0, ((cur_io - prev_io) / dt_sec) * 100.0))
+                    if io_utils:
+                        results.append(("infra.disk.io_util_pct", round(max(io_utils), 2), "%"))
+                d_iops = curr.disk_iops_total - prev.disk_iops_total
+                if curr.disk_iops_total > 0 and prev.disk_iops_total > 0 and d_iops >= 0:
+                    results.append(("infra.disk.iops", round(d_iops / dt_sec, 2), "/s"))
 
         if mem_total > 0:
             mem_pct = max(0.0, min(100.0, (1.0 - mem_avail / mem_total) * 100.0))
@@ -206,6 +250,7 @@ class NodeExporterCollector:
         valid_mounts.sort(key=lambda m: (0 if m == "/" else 1, len(m), m))
         seen_devices = set()
         disk_usages: List[float] = []
+        inode_usages: List[float] = []
         bytes_per_gb = float(1024 ** 3)
         for mount in valid_mounts:
             dev = fs_device.get(mount, "")
@@ -221,9 +266,17 @@ class NodeExporterCollector:
             results.append((f"infra.disk.usage_pct[{mount}]", round(pct, 2), "%"))
             results.append((f"infra.disk.used_gb[{mount}]", round(used_bytes / bytes_per_gb, 2), "GB"))
             results.append((f"infra.disk.total_gb[{mount}]", round(size_bytes / bytes_per_gb, 2), "GB"))
+            total_inodes = fs_files.get(mount, 0.0)
+            if total_inodes > 0 and mount in fs_files_free:
+                free_inodes = max(0.0, min(total_inodes, fs_files_free[mount]))
+                inode_pct = max(0.0, min(100.0, (1.0 - free_inodes / total_inodes) * 100.0))
+                inode_usages.append(inode_pct)
+                results.append((f"infra.disk.inode_pct[{mount}]", round(inode_pct, 2), "%"))
 
         if disk_usages:
             results.append(("infra.disk.usage_pct", round(max(disk_usages), 2), "%"))
+        if inode_usages:
+            results.append(("infra.disk.inode_pct", round(max(inode_usages), 2), "%"))
 
         if load_1m is not None:
             results.append(("infra.load.1m", round(load_1m, 2), ""))
@@ -248,6 +301,7 @@ class NodeExporterCollector:
                     resp.raise_for_status()
                     extracted = self.extract_metrics(asset.asset_key, resp.text, collected_at=now)
                     asset.last_seen_at = now
+                    self._diagnostics[asset.asset_key] = {}
                     vals = {m[0]: m[1] for m in extracted}
                     asset.status = derive_asset_status(asset.category, vals)
                     for name, val, unit in extracted:
@@ -260,8 +314,9 @@ class NodeExporterCollector:
                                 collected_at=now,
                             )
                         )
-                except Exception:
+                except Exception as exc:
                     asset.status = "down"
+                    self._diagnostics[asset.asset_key] = {"last_error": str(exc)[:300]}
                     records.append(
                         MetricRecord(
                             asset_id=asset.id,

@@ -13,6 +13,10 @@ export const METRIC_CATALOG: MetricMeta[] = [
   { name: "infra.cpu.usage_pct", zh: "CPU 使用率", en: "CPU Usage", unit: "%", category: "infra", threshold: 85 },
   { name: "infra.mem.usage_pct", zh: "内存使用率", en: "Memory Usage", unit: "%", category: "infra", threshold: 85 },
   { name: "infra.disk.usage_pct", zh: "磁盘使用率", en: "Disk Usage", unit: "%", category: "infra", threshold: 85 },
+  { name: "infra.disk.inode_pct", zh: "磁盘 Inode 占比", en: "Disk Inode %", unit: "%", category: "infra", threshold: 85 },
+  { name: "infra.disk.io_util_pct", zh: "磁盘 IO 利用率", en: "Disk IO Util", unit: "%", category: "infra", threshold: 90 },
+  { name: "infra.disk.iops", zh: "磁盘 IOPS", en: "Disk IOPS", unit: "/s", category: "infra" },
+  { name: "infra.proc.up", zh: "关键进程存活", en: "Watched Procs Up", unit: "", category: "infra" },
   { name: "infra.load.1m", zh: "1 分钟平均负载", en: "Load Average (1m)", unit: "", category: "infra" },
   { name: "infra.net.rx_kbps", zh: "网络入流量", en: "Network RX", unit: "KB/s", category: "infra" },
   { name: "infra.net.tx_kbps", zh: "网络出流量", en: "Network TX", unit: "KB/s", category: "infra" },
@@ -30,11 +34,19 @@ export const METRIC_CATALOG: MetricMeta[] = [
   { name: "db.replication.io_running", zh: "主从 IO 线程状态", en: "Replication IO Thread", unit: "", category: "db" },
   { name: "db.replication.sql_running", zh: "主从 SQL 线程状态", en: "Replication SQL Thread", unit: "", category: "db" },
   { name: "db.cache.hit_pct", zh: "缓存命中率", en: "Cache Hit Ratio", unit: "%", category: "db" },
+  { name: "db.mem.usage_pct", zh: "内存使用率", en: "Memory Usage", unit: "%", category: "db", threshold: 85 },
+  { name: "db.mem.frag_ratio", zh: "内存碎片率", en: "Memory Frag Ratio", unit: "", category: "db" },
+  { name: "db.blocked_clients", zh: "阻塞客户端数", en: "Blocked Clients", unit: "", category: "db" },
   { name: "db.up", zh: "数据库在线状态", en: "Database Up", unit: "", category: "db" },
   { name: "http.latency.p95_ms", zh: "接口 P95 延迟", en: "HTTP P95 Latency", unit: "ms", category: "service", threshold: 250 },
   { name: "http.latency.p50_ms", zh: "接口 P50 延迟", en: "HTTP P50 Latency", unit: "ms", category: "service" },
   { name: "http.error.rate_pct", zh: "接口错误率", en: "HTTP Error Rate", unit: "%", category: "service", threshold: 5 },
   { name: "http.req.rate", zh: "请求速率", en: "Request Rate", unit: "/s", category: "service" },
+  { name: "http.status_code", zh: "HTTP 状态码", en: "HTTP Status", unit: "", category: "service" },
+  { name: "http.ssl.expiry_days", zh: "SSL 证书剩余天数", en: "SSL Expiry (days)", unit: "d", category: "service", threshold: 15 },
+  { name: "jvm.heap.usage_pct", zh: "JVM 堆内存占比", en: "JVM Heap Usage", unit: "%", category: "service", threshold: 85 },
+  { name: "jvm.gc.pause_ms", zh: "JVM GC 暂停耗时", en: "JVM GC Pause", unit: "ms", category: "service" },
+  { name: "jvm.threads.live", zh: "JVM 活跃线程", en: "JVM Live Threads", unit: "", category: "service" },
   { name: "http.up", zh: "接口存活状态", en: "Service Up", unit: "", category: "service" },
   { name: "service.restarts.1h", zh: "1 小时重启次数", en: "Restarts (1h)", unit: "", category: "service" },
 ];
@@ -55,6 +67,11 @@ export function getMetricLabel(name: string, locale: Locale): string {
     const mount = mountMatch[1];
     return locale === "zh" ? `磁盘使用率 (${mount})` : `Disk Usage (${mount})`;
   }
+  const procMatch = /^infra\.proc\.up\[(.+)\]$/.exec(name);
+  if (procMatch) {
+    const proc = procMatch[1];
+    return locale === "zh" ? `进程存活 (${proc})` : `Process Up (${proc})`;
+  }
   return name;
 }
 
@@ -64,12 +81,42 @@ export interface DiskPartitionInfo {
   usagePct: number;
   usedGb?: number;
   totalGb?: number;
+  inodePct?: number;
 }
 
-const DISK_MOUNT_METRIC_RE = /^infra\.disk\.(usage_pct|used_gb|total_gb)\[(.+)\]$/;
+export interface WatchedProcessInfo {
+  name: string;
+  up: boolean;
+  count?: number;
+}
+
+const DISK_MOUNT_METRIC_RE = /^infra\.disk\.(usage_pct|used_gb|total_gb|inode_pct)\[(.+)\]$/;
+const PROC_ITEM_METRIC_RE = /^infra\.proc\.(up|count)\[(.+)\]$/;
 
 export function isPerMountDiskMetric(name: string): boolean {
   return DISK_MOUNT_METRIC_RE.test(name);
+}
+
+export function isPerProcMetric(name: string): boolean {
+  return PROC_ITEM_METRIC_RE.test(name);
+}
+
+export function parseWatchedProcesses(
+  metrics: Record<string, { value: number }> | undefined
+): WatchedProcessInfo[] {
+  if (!metrics) return [];
+  const items: WatchedProcessInfo[] = [];
+  for (const [name, snap] of Object.entries(metrics)) {
+    const match = /^infra\.proc\.up\[(.+)\]$/.exec(name);
+    if (!match) continue;
+    const procName = match[1];
+    items.push({
+      name: procName,
+      up: snap.value >= 1,
+      count: metrics[`infra.proc.count[${procName}]`]?.value,
+    });
+  }
+  return items.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function parseDiskPartitions(
@@ -88,6 +135,7 @@ export function parseDiskPartitions(
       usagePct: snap.value,
       usedGb: metrics[`infra.disk.used_gb[${mount}]`]?.value,
       totalGb: metrics[`infra.disk.total_gb[${mount}]`]?.value,
+      inodePct: metrics[`infra.disk.inode_pct[${mount}]`]?.value,
     });
   }
   return items.sort((a, b) => {

@@ -18,6 +18,8 @@ import {
   AlertRuleItem,
   api,
   ChannelItem,
+  ChannelType,
+  MaintenanceWindowItem,
 } from "../api/client";
 import { Select } from "../components/Select";
 import { StatusBadge } from "../components/StatusBadge";
@@ -30,7 +32,7 @@ interface AlertsPageProps {
   onSelectAsset: (assetId: number) => void;
 }
 
-type SubTab = "active" | "rules" | "channels";
+type SubTab = "active" | "rules" | "maintenance" | "channels";
 
 function selectorToText(sel: Record<string, string>): string {
   return Object.entries(sel)
@@ -67,6 +69,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
   const [events, setEvents] = useState<AlertEventItem[]>([]);
   const [rules, setRules] = useState<AlertRuleItem[]>([]);
   const [channels, setChannels] = useState<ChannelItem[]>([]);
+  const [maintWindows, setMaintWindows] = useState<MaintenanceWindowItem[]>([]);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Filters on active & history tab
@@ -95,20 +98,29 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
 
   // Channel form state
   const [chName, setChName] = useState("");
+  const [chType, setChType] = useState<ChannelType>("wecom");
   const [chWebhook, setChWebhook] = useState("");
   const [testingId, setTestingId] = useState<number | null>(null);
 
+  // Maintenance window form state
+  const [mwName, setMwName] = useState("");
+  const [mwSelector, setMwSelector] = useState("env=prod");
+  const [mwDuration, setMwDuration] = useState("60");
+  const [mwReason, setMwReason] = useState("");
+
   const loadAll = async () => {
-    const [a, ev, r, c] = await Promise.all([
+    const [a, ev, r, c, mw] = await Promise.all([
       api.activeAlerts(env),
       api.alertEvents(env),
       api.rules(),
       api.channels(),
+      api.maintenanceWindows(),
     ]);
     setActiveAlerts(a);
     setEvents(ev);
     setRules(r);
     setChannels(c);
+    setMaintWindows(mw);
   };
 
   useEffect(() => {
@@ -243,7 +255,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
     try {
       await api.createChannel({
         name: chName.trim(),
-        channel_type: "wecom",
+        channel_type: chType,
         webhook_url: chWebhook.trim(),
         is_enabled: true,
       });
@@ -254,6 +266,29 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
     } catch (err) {
       setNotice({ ok: false, text: (err as Error).message });
     }
+  };
+
+  const handleCreateMaintenance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createMaintenanceWindow({
+        name: mwName.trim(),
+        selector: parseSelectorText(mwSelector),
+        duration_minutes: Math.max(5, Number(mwDuration) || 60),
+        reason: mwReason.trim(),
+      });
+      setMwName("");
+      setMwReason("");
+      await loadAll();
+      setNotice({ ok: true, text: t("maint.create") });
+    } catch (err) {
+      setNotice({ ok: false, text: (err as Error).message });
+    }
+  };
+
+  const handleEndMaintenance = async (id: number) => {
+    await api.deleteMaintenanceWindow(id);
+    await loadAll();
   };
 
   const handleDeleteChannel = async (id: number) => {
@@ -371,7 +406,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
       {/* 下划线式子页签 */}
       <div className="flex items-center justify-between border-b border-[#ededed]">
         <div className="flex items-center gap-6">
-          {(["active", "rules", "channels"] as SubTab[]).map((tab) => {
+          {(["active", "rules", "maintenance", "channels"] as SubTab[]).map((tab) => {
             const selected = subTab === tab;
             return (
               <button
@@ -393,6 +428,11 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
                 {tab === "rules" && (
                   <span className="text-xs font-medium tabular-nums text-[#6b7280]">
                     {rules.length}
+                  </span>
+                )}
+                {tab === "maintenance" && maintWindows.length > 0 && (
+                  <span className="rounded-full bg-[#fffbeb] px-2 py-0.5 text-xs font-medium tabular-nums text-[#b45309] ring-1 ring-[#fde68a]">
+                    {maintWindows.length}
                   </span>
                 )}
                 {selected && (
@@ -767,14 +807,125 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
         </div>
       )}
 
-      {/* Tab 3: 企业微信渠道 */}
+      {/* Tab 3: 发版维护窗口 */}
+      {subTab === "maintenance" && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleCreateMaintenance}
+            className="grid grid-cols-1 gap-3 rounded-[12px] border border-[#dfdfdf] bg-[#fafafa] p-5 sm:grid-cols-12"
+          >
+            <div className="sm:col-span-3">
+              <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
+                {t("maint.name")}
+              </label>
+              <input
+                required
+                placeholder="e.g. Prod Release v2.5"
+                value={mwName}
+                onChange={(e) => setMwName(e.target.value)}
+                className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
+                {t("maint.selector")}
+              </label>
+              <input
+                value={mwSelector}
+                onChange={(e) => setMwSelector(e.target.value)}
+                placeholder="env=prod, category=service"
+                className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 font-mono text-xs text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
+                {t("maint.duration")}
+              </label>
+              <Select
+                size="md"
+                value={mwDuration}
+                onChange={setMwDuration}
+                options={[
+                  { value: "30", label: locale === "zh" ? "30 分钟" : "30 min" },
+                  { value: "60", label: locale === "zh" ? "1 小时" : "1 hour" },
+                  { value: "120", label: locale === "zh" ? "2 小时" : "2 hours" },
+                  { value: "240", label: locale === "zh" ? "4 小时" : "4 hours" },
+                ]}
+                className="w-full"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
+                {t("maint.reason")}
+              </label>
+              <input
+                value={mwReason}
+                onChange={(e) => setMwReason(e.target.value)}
+                placeholder="发版/割接"
+                className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-end sm:col-span-2">
+              <button
+                type="submit"
+                className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[#3ecf8e] px-3 text-[13px] font-medium text-[#111111] transition-colors hover:bg-[#24b47e]"
+              >
+                <BellOff className="h-3.5 w-3.5" />
+                {t("maint.create")}
+              </button>
+            </div>
+          </form>
+
+          <div className="overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white">
+            {maintWindows.length === 0 ? (
+              <div className="px-5 py-10 text-center text-[13px] text-[#525252]">
+                {t("maint.empty")}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#ededed]">
+                {maintWindows.map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13px]"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[#111111]">{w.name}</span>
+                        <span className="rounded-[4px] border border-[#fde68a] bg-[#fffbeb] px-2 py-0.5 text-xs font-medium tabular-nums text-[#b45309]">
+                          {t("maint.until")} {formatClockTime(w.ends_at)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6b7280]">
+                        <code className="rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[#262626]">
+                          {selectorToText(w.selector) || "*"}
+                        </code>
+                        {w.reason && <span>{w.reason}</span>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleEndMaintenance(w.id)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-xs font-medium text-[#111111] transition-colors hover:border-[#b91c1c] hover:text-[#b91c1c]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {t("maint.end")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: 多渠道通知 */}
       {subTab === "channels" && (
         <div className="space-y-5">
           <form
             onSubmit={handleCreateChannel}
             className="grid grid-cols-1 gap-3 rounded-[12px] border border-[#dfdfdf] bg-[#fafafa] p-5 sm:grid-cols-12"
           >
-            <div className="sm:col-span-4">
+            <div className="sm:col-span-3">
               <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
                 {t("channels.name")}
               </label>
@@ -786,7 +937,24 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
                 className="h-9 w-full rounded-[6px] border border-[#dfdfdf] bg-white px-3 text-[13px] text-[#111111] placeholder-[#8c8c8c] focus:border-[#111111] focus:outline-none"
               />
             </div>
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
+                {t("channels.type")}
+              </label>
+              <Select
+                size="md"
+                value={chType}
+                onChange={(v) => setChType(v as ChannelType)}
+                options={[
+                  { value: "wecom", label: t("channels.type.wecom") },
+                  { value: "dingtalk", label: t("channels.type.dingtalk") },
+                  { value: "feishu", label: t("channels.type.feishu") },
+                  { value: "webhook", label: t("channels.type.webhook") },
+                ]}
+                className="w-full"
+              />
+            </div>
+            <div className="sm:col-span-5">
               <label className="mb-1.5 block text-[13px] font-medium text-[#262626]">
                 {t("channels.webhook")}
               </label>
@@ -822,7 +990,12 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
                     className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13px]"
                   >
                     <div>
-                      <div className="font-medium text-[#111111]">{ch.name}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[#111111]">{ch.name}</span>
+                        <span className="rounded-[4px] border border-[#e5e5e5] bg-[#fafafa] px-1.5 py-0.5 text-[11px] font-medium text-[#525252]">
+                          {t(`channels.type.${ch.channel_type}`)}
+                        </span>
+                      </div>
                       <div className="mt-0.5 text-xs text-[#6b7280]">{ch.webhook_preview}</div>
                     </div>
                     <div className="flex items-center gap-2">
