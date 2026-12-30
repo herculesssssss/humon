@@ -102,45 +102,10 @@
 
 ## 系统架构
 
-```mermaid
-flowchart LR
-    subgraph Sources["采集源 · Collectors"]
-        direction TB
-        Agent["humon-agent (Go 单二进制)<br/>主机 / 多盘 / Inode / 进程 / Java 日志"]
-        NodeExp["node_exporter :9100"]
-        DB["MySQL / mysqld_exporter / Redis"]
-        Svc["HTTP·TCP·SSL 拨测 / Spring Actuator"]
-    end
-
-    subgraph Server["Humon Server (FastAPI 单容器)"]
-        direction TB
-        Ingest["Push Ingest API<br/>/api/ingest · /api/ingest/logs"]
-        Puller["Async Pull Schedulers<br/>MySQL · Redis · Probe · Actuator"]
-        Reload["Config-as-Code<br/>config.yaml + 在线热重载"]
-        Engine["Alert Engine<br/>防抖 · 合并 · 维护窗口 · 恢复"]
-        UI["React SPA 工作台<br/>Supabase 浅色 · 中英双语 · ⌘K"]
-    end
-
-    subgraph Store["轻量存储"]
-        SQLite[("SQLite WAL<br/>MetricSamples · LogEntries")]
-    end
-
-    subgraph Notify["多渠道通知"]
-        Channels["企业微信 · 钉钉 · 飞书 · Webhook"]
-    end
-
-    Agent -->|HTTPS Push + Bearer Token| Ingest
-    Puller -.->|Pull| NodeExp
-    Puller -.->|Read-Only Pull| DB
-    Puller -.->|Probe / Scrape| Svc
-    Ingest --> SQLite
-    Puller --> SQLite
-    Reload --> Puller
-    Reload --> Engine
-    SQLite --> Engine
-    SQLite --> UI
-    Engine -->|Grouped Markdown / Card| Channels
-```
+<!-- ARCHITECTURE_SYNC: 当采集源、服务端核心模块、存储引擎或通知渠道发生架构变更时，需同步更新 docs/assets/architecture.svg 与 docs/assets/architecture-en.svg -->
+<div align="center">
+  <img src="docs/assets/architecture.svg" alt="Humon System Architecture" width="100%" />
+</div>
 
 ---
 

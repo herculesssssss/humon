@@ -80,45 +80,10 @@
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Sources["Collectors"]
-        direction TB
-        Agent["humon-agent (Go Binary)<br/>Host · Multi-Disk · Procs · Java Logs"]
-        NodeExp["node_exporter :9100"]
-        DB["MySQL / mysqld_exporter / Redis"]
-        Svc["HTTP·TCP·SSL Probes / Spring Actuator"]
-    end
-
-    subgraph Server["Humon Server (FastAPI)"]
-        direction TB
-        Ingest["Push Ingest API<br/>/api/ingest · /api/ingest/logs"]
-        Puller["Async Pull Collectors<br/>MySQL · Redis · Probe · Actuator"]
-        Reload["Config-as-Code<br/>config.yaml + Hot Reload"]
-        Engine["Alert Engine<br/>Debounce · Group · Maintenance"]
-        UI["React SPA Workbench<br/>Bilingual · ⌘K Palette"]
-    end
-
-    subgraph Store["Storage"]
-        SQLite[("SQLite WAL<br/>MetricSamples · LogEntries")]
-    end
-
-    subgraph Notify["Channels"]
-        Channels["WeCom · DingTalk · Feishu · Webhook"]
-    end
-
-    Agent -->|Push + Bearer Token| Ingest
-    Puller -.-> NodeExp
-    Puller -.-> DB
-    Puller -.-> Svc
-    Ingest --> SQLite
-    Puller --> SQLite
-    Reload --> Puller
-    Reload --> Engine
-    SQLite --> Engine
-    SQLite --> UI
-    Engine --> Channels
-```
+<!-- ARCHITECTURE_SYNC: Update docs/assets/architecture.svg and docs/assets/architecture-en.svg whenever collectors, core server modules, storage, or notification channels change. -->
+<div align="center">
+  <img src="docs/assets/architecture-en.svg" alt="Humon System Architecture" width="100%" />
+</div>
 
 ---
 

@@ -1,0 +1,318 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-label="Humon System Architecture">
+  <defs>
+    <!-- 极细工程点阵背景 -->
+    <pattern id="dot-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#e4e4e7" />
+    </pattern>
+
+    <!-- 柔和卡片投影 -->
+    <filter id="card-shadow" x="-6%" y="-8%" width="112%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#09090b" flood-opacity="0.045" />
+    </filter>
+    <filter id="server-shadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#09090b" flood-opacity="0.06" />
+    </filter>
+
+    <!-- 箭头标记 -->
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10b981" />
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b" />
+    </marker>
+    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#171717" />
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#a1a1aa" />
+    </marker>
+
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+      .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .sec-label { font-size: 11px; font-weight: 600; fill: #71717a; letter-spacing: 0.06em; }
+      .card-title { font-size: 13.5px; font-weight: 600; fill: #111111; }
+      .card-sub { font-size: 11.5px; fill: #52525b; }
+      .pill-text { font-size: 10.5px; font-weight: 500; }
+      .edge-label { font-size: 10px; font-weight: 500; fill: #52525b; }
+    </style>
+  </defs>
+
+  <!-- 外层画布 -->
+  <rect x="0.5" y="0.5" width="1199" height="559" rx="16" fill="#ffffff" stroke="#e4e4e7" />
+  <rect x="1" y="1" width="1198" height="558" rx="15.5" fill="url(#dot-grid)" opacity="0.65" />
+
+  <!-- 顶部标题与图例栏 -->
+  <g transform="translate(32, 22)">
+    <!-- Humon Mini Logo -->
+    <rect width="26" height="26" rx="6" fill="#171717" />
+    <rect x="6" y="6.5" width="3.2" height="13" rx="1" fill="#ffffff" />
+    <rect x="9.2" y="11.5" width="7.4" height="2.6" fill="#ffffff" fill-opacity="0.9" />
+    <rect x="16.6" y="11.5" width="3.2" height="8" rx="1" fill="#ffffff" />
+    <rect x="16.6" y="6.5" width="3.2" height="3.5" rx="1" fill="#3ecf8e" />
+
+    <text x="36" y="18" class="font-sans" font-size="14" font-weight="700" fill="#111111" letter-spacing="-0.01em">Humon 系统架构</text>
+    <rect x="166" y="3" width="236" height="20" rx="10" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="284" y="16.5" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="500" fill="#52525b">单容器服务端 · 零依赖 Go Agent · SQLite WAL</text>
+  </g>
+
+  <!-- 右上角图例 -->
+  <g transform="translate(796, 26)">
+    <line x1="0" y1="9" x2="22" y2="9" stroke="#10b981" stroke-width="1.8" marker-end="url(#arrow-emerald)" />
+    <text x="30" y="13" class="font-sans" font-size="11" fill="#52525b">主动推送 / 写入</text>
+
+    <line x1="132" y1="9" x2="154" y2="9" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-slate)" />
+    <text x="162" y="13" class="font-sans" font-size="11" fill="#52525b">定时 Pull / 拨测</text>
+
+    <line x1="264" y1="9" x2="286" y2="9" stroke="#171717" stroke-width="1.8" marker-end="url(#arrow-dark)" />
+    <text x="294" y="13" class="font-sans" font-size="11" fill="#52525b">告警推送</text>
+  </g>
+  <line x1="32" y1="62" x2="1168" y2="62" stroke="#ededed" stroke-width="1" />
+
+  <!-- ===================== 列 1：采集源层 ===================== -->
+  <text x="32" y="86" class="font-sans sec-label">01  采集源与目标层 · COLLECTORS</text>
+
+  <!-- Card 1: humon-agent -->
+  <g transform="translate(32, 100)" filter="url(#card-shadow)">
+    <rect width="280" height="90" rx="10" fill="#ffffff" stroke="#d4d4d8" stroke-width="1.2" />
+    <rect x="14" y="14" width="32" height="32" rx="8" fill="#171717" />
+    <g transform="translate(21, 21) scale(0.75)" fill="none" stroke="#3ecf8e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" x2="20" y1="19" y2="19" />
+    </g>
+    <text x="56" y="27" class="font-sans card-title">humon-agent</text>
+    <rect x="192" y="13" width="74" height="19" rx="9.5" fill="#ecfdf5" stroke="#a7f3d0" />
+    <text x="229" y="26" text-anchor="middle" class="font-sans pill-text" fill="#047857">Go · Push</text>
+    <text x="56" y="45" class="font-sans card-sub">CPU / 内存 / 多盘 / Inode / IO</text>
+    <text x="14" y="74" class="font-sans card-sub" fill="#71717a">关键进程存活 · Java 多行日志 tail</text>
+  </g>
+
+  <!-- Card 2: MySQL & Redis -->
+  <g transform="translate(32, 206)" filter="url(#card-shadow)">
+    <rect width="280" height="90" rx="10" fill="#ffffff" stroke="#e4e4e7" />
+    <rect x="14" y="14" width="32" height="32" rx="8" fill="#f0fdf4" stroke="#bbf7d0" />
+    <g transform="translate(21, 21) scale(0.75)" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5V19A9 3 0 0 0 21 19V5" />
+      <path d="M3 12A9 3 0 0 0 21 12" />
+    </g>
+    <text x="56" y="27" class="font-sans card-title">MySQL &amp; Redis</text>
+    <rect x="184" y="13" width="82" height="19" rx="9.5" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="225" y="26" text-anchor="middle" class="font-sans pill-text" fill="#52525b">Read-Only</text>
+    <text x="56" y="45" class="font-sans card-sub">MySQL 5.7/8.0+ 主从 · 行锁 · 死锁</text>
+    <text x="14" y="74" class="font-sans card-sub" fill="#71717a">mysqld_exporter · Redis 零依赖 RESP</text>
+  </g>
+
+  <!-- Card 3: HTTP / TCP / JVM -->
+  <g transform="translate(32, 312)" filter="url(#card-shadow)">
+    <rect width="280" height="90" rx="10" fill="#ffffff" stroke="#e4e4e7" />
+    <rect x="14" y="14" width="32" height="32" rx="8" fill="#eff6ff" stroke="#bfdbfe" />
+    <g transform="translate(21, 21) scale(0.75)" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+      <path d="M2 12h20" />
+    </g>
+    <text x="56" y="27" class="font-sans card-title">接口拨测 &amp; JVM</text>
+    <rect x="186" y="13" width="80" height="19" rx="9.5" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="226" y="26" text-anchor="middle" class="font-sans pill-text" fill="#52525b">Blackbox</text>
+    <text x="56" y="45" class="font-sans card-sub">HTTP/TCP 延迟 · 状态码 · SSL 证书</text>
+    <text x="14" y="74" class="font-sans card-sub" fill="#71717a">Spring Boot Actuator 堆内存 / GC 暂停</text>
+  </g>
+
+  <!-- Card 4: Node Exporter -->
+  <g transform="translate(32, 418)" filter="url(#card-shadow)">
+    <rect width="280" height="90" rx="10" fill="#ffffff" stroke="#e4e4e7" />
+    <rect x="14" y="14" width="32" height="32" rx="8" fill="#f4f4f5" stroke="#e4e4e7" />
+    <g transform="translate(21, 21) scale(0.75)" fill="none" stroke="#52525b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+      <line x1="6" x2="6.01" y1="6" y2="6" />
+      <line x1="6" x2="6.01" y1="18" y2="18" />
+    </g>
+    <text x="56" y="27" class="font-sans card-title">Node Exporter</text>
+    <rect x="198" y="13" width="68" height="19" rx="9.5" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="232" y="26" text-anchor="middle" class="font-mono pill-text" fill="#52525b">:9100</text>
+    <text x="56" y="45" class="font-sans card-sub">兼容存量 Prometheus 主机采集</text>
+    <text x="14" y="74" class="font-sans card-sub" fill="#71717a">多盘去重 · Inode 占比 · 磁盘 IOPS</text>
+  </g>
+
+  <!-- ===================== 列 2：Humon Server 单容器 ===================== -->
+  <text x="412" y="86" class="font-sans sec-label">02  服务端核心 · HUMON SERVER (SINGLE CONTAINER)</text>
+
+  <g transform="translate(412, 100)" filter="url(#server-shadow)">
+    <!-- 容器外框 -->
+    <rect width="408" height="408" rx="14" fill="#fafafa" stroke="#d4d4d8" stroke-width="1.3" />
+    <!-- 顶部深炭标题条 -->
+    <path d="M 0 14 Q 0 0 14 0 L 394 0 Q 408 0 408 14 L 408 38 L 0 38 Z" fill="#171717" />
+    <circle cx="18" cy="19" r="4" fill="#3ecf8e" />
+    <text x="30" y="23.5" class="font-sans" font-size="12.5" font-weight="600" fill="#ffffff">Humon Server</text>
+    <text x="128" y="23.5" class="font-sans" font-size="11" fill="#a1a1aa">FastAPI · Asyncio · Single Docker</text>
+    <rect x="336" y="9" width="58" height="20" rx="5" fill="#27272a" stroke="#3f3f46" />
+    <text x="365" y="22.5" text-anchor="middle" class="font-mono" font-size="10.5" fill="#e4e4e7">:8000</text>
+
+    <!-- 内部模块 1：Push Ingest API -->
+    <g transform="translate(16, 52)">
+      <rect width="180" height="72" rx="9" fill="#ffffff" stroke="#e4e4e7" />
+      <text x="12" y="22" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">Push Ingest API</text>
+      <text x="12" y="40" class="font-mono" font-size="10" fill="#16a34a">/api/ingest · /ingest/logs</text>
+      <text x="12" y="58" class="font-sans" font-size="11" fill="#71717a">Token 鉴权 · 自动注册 · 看门狗</text>
+    </g>
+
+    <!-- 内部模块 2：Async Pull 调度器 -->
+    <g transform="translate(16, 136)">
+      <rect width="180" height="72" rx="9" fill="#ffffff" stroke="#e4e4e7" />
+      <text x="12" y="22" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">Async Pull 调度池</text>
+      <text x="12" y="40" class="font-sans" font-size="11" fill="#52525b">MySQL · Redis · NodeExp</text>
+      <text x="12" y="58" class="font-sans" font-size="11" fill="#71717a">HTTP/TCP/SSL · Actuator</text>
+    </g>
+
+    <!-- 内部模块 3：SQLite WAL 持久化 -->
+    <g transform="translate(212, 52)">
+      <rect width="180" height="156" rx="9" fill="#ffffff" stroke="#bbf7d0" stroke-width="1.3" />
+      <rect x="12" y="12" width="26" height="26" rx="6" fill="#ecfdf5" />
+      <g transform="translate(17, 17) scale(0.66)" fill="none" stroke="#16a34a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="22" x2="2" y1="12" y2="12" />
+        <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+        <line x1="6" x2="6.01" y1="16" y2="16" />
+        <line x1="10" x2="10.01" y1="16" y2="16" />
+      </g>
+      <text x="46" y="29" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">SQLite WAL 存储</text>
+
+      <rect x="12" y="50" width="156" height="38" rx="6" fill="#fafafa" stroke="#ededed" />
+      <text x="20" y="66" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">MetricSamples</text>
+      <text x="20" y="81" class="font-sans" font-size="10.5" fill="#71717a">时序索引 · 默认保留 7 天</text>
+
+      <rect x="12" y="96" width="156" height="46" rx="6" fill="#fafafa" stroke="#ededed" />
+      <text x="20" y="112" class="font-mono" font-size="10.5" font-weight="600" fill="#111111">LogEntries</text>
+      <text x="20" y="127" class="font-sans" font-size="10.5" fill="#71717a">环形上限 5000 条/服务</text>
+      <text x="20" y="138" class="font-sans" font-size="9.5" fill="#16a34a">防海量日志写爆磁盘</text>
+    </g>
+
+    <!-- 内部模块 4：Config-as-Code -->
+    <g transform="translate(16, 224)">
+      <rect width="180" height="78" rx="9" fill="#ffffff" stroke="#e4e4e7" />
+      <text x="12" y="23" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">Config-as-Code</text>
+      <text x="12" y="42" class="font-mono" font-size="10.5" fill="#52525b">config.yaml + ${ENV}</text>
+      <text x="12" y="61" class="font-sans" font-size="11" fill="#71717a">凭证脱敏 · 在线免重启热重载</text>
+    </g>
+
+    <!-- 内部模块 5：Alert Engine -->
+    <g transform="translate(212, 224)">
+      <rect width="180" height="78" rx="9" fill="#ffffff" stroke="#e4e4e7" />
+      <text x="12" y="23" class="font-sans" font-size="12.5" font-weight="600" fill="#111111">Alert Engine</text>
+      <text x="12" y="42" class="font-sans" font-size="11" fill="#52525b">Label Selector · 防抖 · 合并</text>
+      <text x="12" y="61" class="font-sans" font-size="11" fill="#71717a">发版维护窗口 · 冷却 · 恢复</text>
+    </g>
+
+    <!-- 内部模块 6：React SPA 工作台 -->
+    <g transform="translate(16, 318)">
+      <rect width="376" height="74" rx="9" fill="#ffffff" stroke="#d4d4d8" />
+      <rect x="14" y="19" width="34" height="34" rx="8" fill="#171717" />
+      <g transform="translate(22, 27) scale(0.75)" fill="none" stroke="#3ecf8e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />
+      </g>
+      <text x="58" y="33" class="font-sans card-title">React SPA 运维工作台</text>
+      <text x="58" y="53" class="font-sans card-sub">Supabase 浅色 · ⌘K 快搜 · 共享准线 · JWT 防爆破</text>
+    </g>
+
+    <!-- 容器内连线 -->
+    <line x1="196" y1="88" x2="210" y2="88" stroke="#10b981" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+    <line x1="196" y1="172" x2="210" y2="172" stroke="#10b981" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+    <line x1="302" y1="208" x2="302" y2="222" stroke="#10b981" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+    <line x1="196" y1="263" x2="210" y2="263" stroke="#64748b" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arrow-slate)" />
+    <line x1="106" y1="224" x2="106" y2="210" stroke="#64748b" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arrow-slate)" />
+    <line x1="250" y1="318" x2="250" y2="304" stroke="#a1a1aa" stroke-width="1.2" stroke-dasharray="3 2" />
+  </g>
+
+  <!-- ===================== 列 3：响应与消费层 ===================== -->
+  <text x="908" y="86" class="font-sans sec-label">03  告警、排障与扩展 · OUTPUTS</text>
+
+  <!-- Card 1: 存储演进层（对齐 SQLite WAL） -->
+  <g transform="translate(908, 100)" filter="url(#card-shadow)">
+    <rect width="260" height="106" rx="10" fill="#ffffff" stroke="#e4e4e7" stroke-dasharray="5 3" />
+    <rect x="14" y="14" width="30" height="30" rx="7" fill="#f4f4f5" />
+    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#52525b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M10 9H8" />
+      <path d="M16 13H8" />
+      <path d="M16 17H8" />
+    </g>
+    <text x="54" y="27" class="font-sans card-title">可插拔存储演进</text>
+    <text x="54" y="45" class="font-mono" font-size="10.5" fill="#71717a">MetricStore 抽象接口</text>
+    <text x="14" y="72" class="font-sans card-sub">中小规模零依赖 SQLite WAL</text>
+    <text x="14" y="90" class="font-sans card-sub" fill="#71717a">大规模可平滑演进 VM / PostgreSQL</text>
+  </g>
+
+  <!-- Card 2: 多渠道通知（对齐 Alert Engine） -->
+  <g transform="translate(908, 224)" filter="url(#card-shadow)">
+    <rect width="260" height="156" rx="10" fill="#ffffff" stroke="#d4d4d8" stroke-width="1.2" />
+    <rect x="14" y="14" width="30" height="30" rx="7" fill="#fef2f2" stroke="#fecaca" />
+    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10.268 21a2 2 0 0 0 3.464 0" />
+      <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />
+    </g>
+    <text x="54" y="27" class="font-sans card-title">多渠道群通知</text>
+    <text x="54" y="45" class="font-sans card-sub">合并防刷屏 · 恢复自动通知</text>
+
+    <!-- 2x2 渠道标签 -->
+    <rect x="14" y="60" width="112" height="28" rx="6" fill="#f0fdf4" stroke="#bbf7d0" />
+    <text x="70" y="78" text-anchor="middle" class="font-sans" font-size="11.5" font-weight="500" fill="#15803d">企业微信</text>
+
+    <rect x="134" y="60" width="112" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" />
+    <text x="190" y="78" text-anchor="middle" class="font-sans" font-size="11.5" font-weight="500" fill="#1d4ed8">钉钉机器人</text>
+
+    <rect x="14" y="96" width="112" height="28" rx="6" fill="#f5f3ff" stroke="#ddd6fe" />
+    <text x="70" y="114" text-anchor="middle" class="font-sans" font-size="11.5" font-weight="500" fill="#6d28d9">飞书卡片</text>
+
+    <rect x="134" y="96" width="112" height="28" rx="6" fill="#f4f4f5" stroke="#e4e4e7" />
+    <text x="190" y="114" text-anchor="middle" class="font-sans" font-size="11.5" font-weight="500" fill="#3f3f46">通用 Webhook</text>
+
+    <text x="14" y="143" class="font-sans" font-size="10.5" fill="#71717a">点击告警卡片深链接直达目标资产抽屉</text>
+  </g>
+
+  <!-- Card 3: SRE / 研发值班（对齐 React SPA） -->
+  <g transform="translate(908, 398)" filter="url(#card-shadow)">
+    <rect width="260" height="110" rx="10" fill="#ffffff" stroke="#e4e4e7" />
+    <rect x="14" y="14" width="30" height="30" rx="7" fill="#ecfdf5" stroke="#a7f3d0" />
+    <g transform="translate(20, 20) scale(0.75)" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+      <path d="m9 12 2 2 4-4" />
+    </g>
+    <text x="54" y="27" class="font-sans card-title">SRE / 研发值班排障</text>
+    <text x="54" y="45" class="font-sans card-sub">单浏览器免装客户端</text>
+    <text x="14" y="74" class="font-sans card-sub">指标下钻 · 展开 Java 异常堆栈</text>
+    <text x="14" y="93" class="font-sans card-sub" fill="#71717a">认领 Ack · 发版静默 · 并发登录</text>
+  </g>
+
+  <!-- ===================== 跨列连接线（零交叉） ===================== -->
+
+  <!-- 1. humon-agent -> Push Ingest API (实线翡翠绿) -->
+  <path d="M 312 145 C 362 145, 368 188, 426 188" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-emerald)" />
+  <rect x="330" y="131" width="66" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" />
+  <text x="363" y="143.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#047857">HTTPS Push</text>
+
+  <!-- 2. MySQL/Redis, HTTP/JVM, NodeExporter -> Async Pull 调度池 (虚线灰蓝汇聚总线) -->
+  <path d="M 312 251 L 360 251" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" />
+  <path d="M 312 357 L 360 357" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" />
+  <path d="M 312 463 L 360 463" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" />
+  <path d="M 360 251 L 360 463" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" />
+  <path d="M 360 272 L 426 272" fill="none" stroke="#64748b" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arrow-slate)" />
+  <rect x="334" y="294" width="52" height="18" rx="9" fill="#f4f4f5" stroke="#e4e4e7" />
+  <text x="360" y="306.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#52525b">Pull / 15s</text>
+
+  <!-- 3. SQLite WAL -> 存储演进 (浅点线) -->
+  <path d="M 804 180 C 854 180, 858 153, 904 153" fill="none" stroke="#a1a1aa" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#arrow-muted)" />
+  <rect x="826" y="139" width="60" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7" />
+  <text x="856" y="151.5" text-anchor="middle" class="font-sans" font-size="9.5" fill="#71717a">可选扩展</text>
+
+  <!-- 4. Alert Engine -> 多渠道通知 (实线深炭) -->
+  <path d="M 804 363 C 854 363, 858 302, 904 302" fill="none" stroke="#171717" stroke-width="2" marker-end="url(#arrow-dark)" />
+  <rect x="824" y="280" width="64" height="18" rx="9" fill="#171717" />
+  <text x="856" y="292.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#ffffff">Webhook</text>
+
+  <!-- 5. React SPA -> SRE 排障 (实线翡翠绿) -->
+  <path d="M 804 455 L 904 455" fill="none" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-emerald)" />
+  <rect x="822" y="432" width="68" height="18" rx="9" fill="#ecfdf5" stroke="#a7f3d0" />
+  <text x="856" y="444.5" text-anchor="middle" class="font-sans" font-size="9.5" font-weight="600" fill="#047857">REST + JWT</text>
+</svg>
