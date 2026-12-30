@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import logging
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -25,7 +26,7 @@ from app.collectors.redis_collector import RedisCollector
 from app.config import Settings, load_yaml_config
 from app.db import Base, create_db_engine, create_session_factory, run_sqlite_maintenance
 from app.migrations import run_schema_migrations
-from app.models import AlertRule, User, utcnow
+from app.models import AlertEvent, AlertRule, MaintenanceWindow, User, utcnow
 from app.routers import alerts as alerts_router
 from app.routers import auth as auth_router
 from app.routers import dashboard as dashboard_router
@@ -169,12 +170,20 @@ def create_app(
     redis_collector = RedisCollector.from_yaml(yaml_data)
     probe_collector = ProbeCollector.from_yaml(yaml_data)
     spring_actuator_collector = SpringActuatorCollector.from_yaml(yaml_data)
-    notifier = wecom_notifier or WeComNotifier(timezone_name=cfg.timezone)
+    notifier = wecom_notifier or WeComNotifier(
+        timezone_name=cfg.timezone,
+        allow_private_webhooks=cfg.allow_private_webhooks,
+    )
+    if cfg.jwt_secret_ephemeral:
+        logger.warning(
+            "[Humon] HUMON_JWT_SECRET not set; using ephemeral per-process secret (set a fixed 32+ char secret in production)."
+        )
     alert_engine = AlertEngine(
         notifier=notifier,
         public_base_url=cfg.public_base_url,
         default_group_window_seconds=cfg.group_window_seconds,
     )
+    reload_lock = threading.Lock()
     started_at = utcnow()
     scheduler_state: Dict[str, Any] = {
         "enabled": enable_scheduler,
@@ -193,6 +202,31 @@ def create_app(
             mock_collector.collect_once(db, metric_store)
             alert_engine.evaluate(db, metric_store)
 
+    def _run_prune_and_maintenance() -> None:
+        cutoff = utcnow() - dt.timedelta(days=cfg.retention_days)
+        audit_cutoff = utcnow() - dt.timedelta(days=max(30, cfg.retention_days))
+        with session_factory() as prune_db:
+            metric_store.prune_older_than(prune_db, cutoff)
+            prune_logs_older_than(prune_db, cutoff)
+            # 清理超期告警审计记录与已结束的失活维护窗口，防 SQLite 长期只增不减
+            prune_db.query(AlertEvent).filter(AlertEvent.created_at < audit_cutoff).delete(
+                synchronize_session=False
+            )
+            prune_db.query(MaintenanceWindow).filter(
+                MaintenanceWindow.ends_at < audit_cutoff
+            ).delete(synchronize_session=False)
+            prune_db.commit()
+        run_sqlite_maintenance(engine)
+
+    async def _safe_step(step_name: str, coro) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            scheduler_state["last_error"] = f"{step_name}: {str(exc)[:240]}"
+            logger.exception("[Humon] Background step '%s' failed: %s", step_name, exc)
+
     async def _background_loop() -> None:
         prune_ticks = 0
         while True:
@@ -200,26 +234,36 @@ def create_app(
                 await asyncio.sleep(cfg.collect_interval_seconds)
                 with session_factory() as db:
                     if cfg.collector_mode in ("mock", "hybrid"):
-                        mock_collector.collect_once(db, metric_store)
+                        try:
+                            await asyncio.to_thread(mock_collector.collect_once, db, metric_store)
+                        except Exception as exc:
+                            logger.exception("[Humon] mock collector failed: %s", exc)
                     if cfg.collector_mode in ("real", "hybrid"):
-                        await node_exporter_collector.collect_once(db, metric_store)
-                        await mysql_collector.collect_once(db, metric_store)
-                        await mysqld_exporter_collector.collect_once(db, metric_store)
-                        await redis_collector.collect_once(db, metric_store)
-                        await probe_collector.collect_once(db, metric_store)
-                        await spring_actuator_collector.collect_once(db, metric_store)
-                    check_agent_heartbeats(db, metric_store)
-                    alert_engine.evaluate(db, metric_store)
-                    await alert_engine.flush_due_batches(db)
-                    prune_ticks += 1
-                    if prune_ticks >= 40:
+                        await _safe_step("node_exporter", node_exporter_collector.collect_once(db, metric_store))
+                        await _safe_step("mysql", mysql_collector.collect_once(db, metric_store))
+                        await _safe_step("mysqld_exporter", mysqld_exporter_collector.collect_once(db, metric_store))
+                        await _safe_step("redis", redis_collector.collect_once(db, metric_store))
+                        await _safe_step("probe", probe_collector.collect_once(db, metric_store))
+                        await _safe_step("spring_actuator", spring_actuator_collector.collect_once(db, metric_store))
+                    try:
+                        check_agent_heartbeats(db, metric_store)
+                    except Exception as exc:
+                        logger.exception("[Humon] watchdog failed: %s", exc)
+                    try:
+                        alert_engine.evaluate(db, metric_store)
+                        await alert_engine.flush_due_batches(db)
+                    except Exception as exc:
+                        logger.exception("[Humon] alert engine failed: %s", exc)
+
+                prune_ticks += 1
+                if prune_ticks >= 40:
+                    try:
+                        await asyncio.to_thread(_run_prune_and_maintenance)
                         prune_ticks = 0
-                        cutoff = utcnow() - dt.timedelta(days=cfg.retention_days)
-                        metric_store.prune_older_than(db, cutoff)
-                        prune_logs_older_than(db, cutoff)
-                        run_sqlite_maintenance(engine)
+                    except Exception as exc:
+                        logger.exception("[Humon] periodic prune/maintenance failed: %s", exc)
+
                 scheduler_state["last_tick_at"] = utcnow()
-                scheduler_state["last_error"] = ""
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -266,7 +310,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -339,15 +383,26 @@ def create_app(
                 detail=f"Failed to read config: {exc}",
             )
 
-        cfg.apply_yaml_overrides(fresh_yaml)
-        if hasattr(notifier, "set_timezone"):
-            notifier.set_timezone(cfg.timezone)
-        stats = sync_declarative_config(db, fresh_yaml)
-        mysql_collector.reload_from_yaml(fresh_yaml)
-        mysqld_exporter_collector.reload_from_yaml(fresh_yaml)
-        redis_collector.reload_from_yaml(fresh_yaml)
-        probe_collector.reload_from_yaml(fresh_yaml)
-        spring_actuator_collector.reload_from_yaml(fresh_yaml)
+        with reload_lock:
+            try:
+                cfg.apply_yaml_overrides(fresh_yaml)
+                if hasattr(notifier, "set_timezone"):
+                    notifier.set_timezone(cfg.timezone)
+                if hasattr(alert_engine, "set_default_group_window"):
+                    alert_engine.set_default_group_window(cfg.group_window_seconds)
+                stats = sync_declarative_config(db, fresh_yaml)
+                mysql_collector.reload_from_yaml(fresh_yaml)
+                mysqld_exporter_collector.reload_from_yaml(fresh_yaml)
+                redis_collector.reload_from_yaml(fresh_yaml)
+                probe_collector.reload_from_yaml(fresh_yaml)
+                spring_actuator_collector.reload_from_yaml(fresh_yaml)
+            except (ValueError, TypeError, KeyError) as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid config values: {exc}",
+                )
+        logger.info("[Humon] Config hot-reloaded by user=%s stats=%s", _user.username, stats)
         return {
             "status": "reloaded",
             "config_path": cfg.config_path,

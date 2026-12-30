@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.collectors.mock import derive_asset_status
 from app.collectors.node_exporter import parse_prometheus_text
 from app.models import Asset, utcnow
+from app.services.wecom import sanitize_url_secrets
 from app.store.base import MetricRecord, MetricStore
 
 logger = logging.getLogger("humon.probe")
@@ -158,6 +159,7 @@ class ProbeCollector:
                 timeout=cfg.timeout_seconds,
                 verify=cfg.verify_ssl,
                 follow_redirects=True,
+                trust_env=False,
             ) as client:
                 resp = await client.request(cfg.method, cfg.target, headers=cfg.headers)
                 status_code = resp.status_code
@@ -169,13 +171,15 @@ class ProbeCollector:
                 if not ok:
                     diag["last_error"] = f"HTTP {status_code} (expected {cfg.expected_status})"
         except Exception as exc:
-            diag["last_error"] = str(exc)[:300]
+            safe_err = sanitize_url_secrets(str(exc))[:300]
+            logger.warning("[Humon] HTTP probe failed for %s: %s", asset_key, safe_err)
+            diag["last_error"] = safe_err
 
         latency_ms = (asyncio.get_running_loop().time() - start) * 1000.0
 
-        # 对 https:// 目标检测 TLS 证书剩余有效期
+        # 对 https:// 目标检测 TLS 证书剩余有效期（仅在 verify_ssl 开启时校验链）
         parsed = urlsplit(cfg.target)
-        if cfg.check_ssl and parsed.scheme.lower() == "https" and parsed.hostname:
+        if cfg.check_ssl and cfg.verify_ssl and parsed.scheme.lower() == "https" and parsed.hostname:
             try:
                 days, expires_str = await asyncio.to_thread(
                     fetch_ssl_expiry_days,
@@ -204,18 +208,21 @@ class ProbeCollector:
         diag: Dict[str, str] = {}
         ok = False
 
-        target = cfg.target
-        if "://" in target:
-            parsed = urlsplit(target)
-            host = parsed.hostname or ""
-            port = parsed.port or 80
-        elif ":" in target:
-            host, port_s = target.rsplit(":", 1)
-            port = int(port_s)
-        else:
-            host, port = target, 80
-
         try:
+            target = (cfg.target or "").strip()
+            if "://" in target:
+                parsed = urlsplit(target)
+                host = parsed.hostname or ""
+                port = parsed.port or 80
+            elif ":" in target:
+                host, port_s = target.rsplit(":", 1)
+                port = int(port_s.strip())
+            else:
+                host, port = target, 80
+
+            if not host.strip() or port <= 0 or port > 65535:
+                raise ValueError(f"Invalid TCP target: {target!r}")
+
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(host.strip(), port),
                 timeout=cfg.timeout_seconds,
@@ -228,7 +235,9 @@ class ProbeCollector:
                 pass
             _ = reader
         except Exception as exc:
-            diag["last_error"] = str(exc)[:300]
+            safe_err = sanitize_url_secrets(str(exc))[:300]
+            logger.warning("[Humon] TCP probe failed for %s: %s", asset_key, safe_err)
+            diag["last_error"] = safe_err
 
         latency_ms = (asyncio.get_running_loop().time() - start) * 1000.0
         self._diagnostics[asset_key] = diag
@@ -256,8 +265,12 @@ class ProbeCollector:
                     return asset, await self.probe_tcp_target(asset.asset_key, cfg)
                 return asset, await self.probe_http_target(asset.asset_key, cfg)
 
-        results = await asyncio.gather(*(_run_one(a) for a in assets))
-        for asset, extracted in results:
+        results = await asyncio.gather(*(_run_one(a) for a in assets), return_exceptions=True)
+        for item in results:
+            if isinstance(item, Exception):
+                logger.warning("[Humon] Probe task failed unexpectedly: %s", item)
+                continue
+            asset, extracted = item
             vals = {m[0]: m[1] for m in extracted}
             if vals.get("http.up", 0.0) >= 1.0:
                 asset.last_seen_at = now
@@ -428,7 +441,7 @@ class SpringActuatorCollector:
         now = utcnow()
         records: List[MetricRecord] = []
         sem = asyncio.Semaphore(16)
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
             async def _scrape_one(asset: Asset) -> Tuple[Asset, Optional[str], Optional[str]]:
                 url = self._scrape_urls.get(asset.asset_key) or asset.target
                 async with sem:
@@ -437,12 +450,13 @@ class SpringActuatorCollector:
                         resp.raise_for_status()
                         return asset, resp.text, None
                     except Exception as exc:
+                        safe_err = sanitize_url_secrets(str(exc))[:300]
                         logger.warning(
                             "[Humon] spring_actuator scrape failed for %s: %s",
                             asset.asset_key,
-                            exc,
+                            safe_err,
                         )
-                        return asset, None, str(exc)[:300]
+                        return asset, None, safe_err
 
             outcomes = await asyncio.gather(*(_scrape_one(a) for a in assets))
             for asset, body, err_msg in outcomes:

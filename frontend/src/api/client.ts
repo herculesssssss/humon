@@ -157,7 +157,7 @@ export interface ChannelItem {
   id: number;
   name: string;
   channel_type: ChannelType;
-  webhook_url: string;
+  webhook_url?: string;
   webhook_preview: string;
   is_enabled: boolean;
   created_at: string | null;
@@ -238,11 +238,19 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => request<UserInfo>("/api/auth/me"),
-  changePassword: (current_password: string, new_password: string) =>
-    request<{ status: string }>("/api/auth/change-password", {
-      method: "POST",
-      body: JSON.stringify({ current_password, new_password }),
-    }),
+  changePassword: async (current_password: string, new_password: string) => {
+    const res = await request<{ status: string; access_token?: string }>(
+      "/api/auth/change-password",
+      {
+        method: "POST",
+        body: JSON.stringify({ current_password, new_password }),
+      }
+    );
+    if (res.access_token) {
+      setStoredToken(res.access_token);
+    }
+    return res;
+  },
   environments: () => request<EnvironmentItem[]>("/api/environments"),
   labels: (env: string) =>
     request<Record<string, string[]>>(`/api/labels?env=${encodeURIComponent(env)}`),

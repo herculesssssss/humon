@@ -19,6 +19,7 @@ from app.models import (
     User,
     utcnow,
 )
+from app.services.wecom import validate_webhook_url
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -29,7 +30,7 @@ class AlertRuleIn(BaseModel):
     selector: Dict[str, str] = Field(default_factory=dict)
     metric_name: str = Field(..., min_length=1, max_length=128)
     operator: str = Field(">", pattern="^(>|>=|<|<=|==)$")
-    threshold: float
+    threshold: float = Field(..., allow_inf_nan=False)
     for_count: int = Field(2, ge=1, le=20)
     cooldown_seconds: int = Field(300, ge=10, le=86400)
     group_window_seconds: int = Field(20, ge=1, le=600)
@@ -41,6 +42,13 @@ class ChannelIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     channel_type: str = Field("wecom", pattern="^(wecom|dingtalk|feishu|webhook)$")
     webhook_url: str = Field(..., min_length=8, max_length=512)
+    is_enabled: bool = True
+
+
+class ChannelUpdateIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    channel_type: str = Field("wecom", pattern="^(wecom|dingtalk|feishu|webhook)$")
+    webhook_url: Optional[str] = Field(None, max_length=512)
     is_enabled: bool = True
 
 
@@ -88,11 +96,11 @@ def _mask_webhook(url: str) -> str:
 
 
 def _serialize_channel(ch: NotificationChannel) -> Dict[str, Any]:
+    # 严禁向前端回传明文 webhook_url 密钥，仅返回脱敏预览 webhook_preview
     return {
         "id": ch.id,
         "name": ch.name,
         "channel_type": ch.channel_type,
-        "webhook_url": ch.webhook_url,
         "webhook_preview": _mask_webhook(ch.webhook_url),
         "is_enabled": ch.is_enabled,
         "created_at": ch.created_at.isoformat() + "Z" if ch.created_at else None,
@@ -108,16 +116,27 @@ def list_active_alerts(
 ) -> List[Dict[str, Any]]:
     states = (
         db.query(AlertState)
-        .filter(AlertState.status.in_(["firing", "pending"]))
+        .join(AlertRule, AlertState.rule_id == AlertRule.id)
+        .filter(
+            AlertState.status.in_(["firing", "pending"]),
+            AlertRule.is_enabled.is_(True),
+        )
         .order_by(AlertState.updated_at.desc())
         .all()
     )
     if not states:
         return []
 
-    rule_map = {r.id: r for r in db.query(AlertRule).all()}
-    asset_map = {a.id: a for a in db.query(Asset).all()}
-    env_map = {e.id: e.code for e in db.query(Environment).all()}
+    rule_ids = {s.rule_id for s in states}
+    asset_ids = {s.asset_id for s in states}
+    rule_map = {r.id: r for r in db.query(AlertRule).filter(AlertRule.id.in_(rule_ids)).all()}
+    asset_map = {a.id: a for a in db.query(Asset).filter(Asset.id.in_(asset_ids)).all()}
+    env_ids = {a.env_id for a in asset_map.values()}
+    env_map = (
+        {e.id: e.code for e in db.query(Environment).filter(Environment.id.in_(env_ids)).all()}
+        if env_ids
+        else {}
+    )
     now = utcnow()
 
     items: List[Dict[str, Any]] = []
@@ -312,6 +331,13 @@ def create_rule(
     dup = db.query(AlertRule).filter(AlertRule.name == payload.name).first()
     if dup is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Rule name already exists")
+    if payload.channel_id is not None:
+        ch = db.query(NotificationChannel).filter(NotificationChannel.id == payload.channel_id).first()
+        if ch is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Notification channel {payload.channel_id} not found",
+            )
     rule = AlertRule(
         name=payload.name,
         severity=payload.severity,
@@ -349,6 +375,13 @@ def update_rule(
     )
     if dup is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Rule name already exists")
+    if payload.channel_id is not None:
+        ch = db.query(NotificationChannel).filter(NotificationChannel.id == payload.channel_id).first()
+        if ch is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Notification channel {payload.channel_id} not found",
+            )
 
     rule.name = payload.name
     rule.severity = payload.severity
@@ -393,9 +426,14 @@ def list_channels(
 @router.post("/channels", status_code=status.HTTP_201_CREATED)
 def create_channel(
     payload: ChannelIn,
+    request: Request,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    allow_private = bool(getattr(request.app.state.settings, "allow_private_webhooks", False))
+    ok_url, reason = validate_webhook_url(payload.webhook_url, allow_private=allow_private)
+    if not ok_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
     dup = db.query(NotificationChannel).filter(NotificationChannel.name == payload.name).first()
     if dup is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Channel name already exists")
@@ -414,16 +452,29 @@ def create_channel(
 @router.put("/channels/{channel_id}")
 def update_channel(
     channel_id: int,
-    payload: ChannelIn,
+    payload: ChannelUpdateIn,
+    request: Request,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     ch = db.query(NotificationChannel).filter(NotificationChannel.id == channel_id).first()
     if ch is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found")
+    dup = (
+        db.query(NotificationChannel)
+        .filter(NotificationChannel.name == payload.name, NotificationChannel.id != channel_id)
+        .first()
+    )
+    if dup is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Channel name already exists")
+    if payload.webhook_url is not None and payload.webhook_url.strip():
+        allow_private = bool(getattr(request.app.state.settings, "allow_private_webhooks", False))
+        ok_url, reason = validate_webhook_url(payload.webhook_url, allow_private=allow_private)
+        if not ok_url:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason)
+        ch.webhook_url = payload.webhook_url.strip()
     ch.name = payload.name
     ch.channel_type = payload.channel_type
-    ch.webhook_url = payload.webhook_url.strip()
     ch.is_enabled = payload.is_enabled
     db.commit()
     db.refresh(ch)

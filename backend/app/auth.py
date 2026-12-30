@@ -5,7 +5,7 @@ import datetime as dt
 import hashlib
 import hmac
 import secrets
-from typing import Optional
+from typing import Optional, Tuple
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -44,23 +44,37 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def create_access_token(username: str, secret: str, expire_minutes: int) -> str:
+def create_access_token(
+    username: str,
+    secret: str,
+    expire_minutes: int,
+    token_version: int = 1,
+) -> str:
     now = dt.datetime.now(dt.timezone.utc)
     payload = {
         "sub": username,
+        "tv": int(token_version or 1),
         "iat": int(now.timestamp()),
         "exp": int((now + dt.timedelta(minutes=expire_minutes)).timestamp()),
     }
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
-def decode_access_token(token: str, secret: str) -> Optional[str]:
+def decode_access_token_claims(token: str, secret: str) -> Optional[Tuple[str, int]]:
     try:
         payload = jwt.decode(token, secret, algorithms=["HS256"])
         subject = payload.get("sub")
-        return str(subject) if subject else None
-    except jwt.PyJWTError:
+        if not subject:
+            return None
+        tv_raw = payload.get("tv", 1)
+        return str(subject), int(tv_raw)
+    except (jwt.PyJWTError, ValueError, TypeError):
         return None
+
+
+def decode_access_token(token: str, secret: str) -> Optional[str]:
+    claims = decode_access_token_claims(token, secret)
+    return claims[0] if claims else None
 
 
 def get_db(request: Request):
@@ -82,17 +96,26 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
         )
-    username = decode_access_token(credentials.credentials, request.app.state.settings.jwt_secret)
-    if not username:
+    claims = decode_access_token_claims(
+        credentials.credentials, request.app.state.settings.jwt_secret
+    )
+    if not claims:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
         )
+    username, token_ver = claims
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
+        )
+    # 校验 token_version，确保修改密码后所有旧 JWT 立即失效
+    if int(user.token_version or 1) != token_ver:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked, please sign in again",
         )
     return user
 

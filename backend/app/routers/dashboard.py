@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, get_db
-from app.models import AlertEvent, AlertState, Asset, Environment, User, utcnow
+from app.models import AlertEvent, AlertRule, AlertState, Asset, Environment, User, utcnow
 from app.services.logs import query_asset_logs
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -196,7 +196,12 @@ def list_assets(
     if asset_ids:
         firing_states = (
             db.query(AlertState.asset_id)
-            .filter(AlertState.asset_id.in_(asset_ids), AlertState.status == "firing")
+            .join(AlertRule, AlertState.rule_id == AlertRule.id)
+            .filter(
+                AlertState.asset_id.in_(asset_ids),
+                AlertState.status == "firing",
+                AlertRule.is_enabled.is_(True),
+            )
             .all()
         )
         for row in firing_states:
@@ -294,6 +299,7 @@ def get_asset_detail(
 @router.delete("/assets/{asset_id}")
 def delete_asset(
     asset_id: int,
+    request: Request,
     _user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Dict[str, str]:
@@ -303,6 +309,18 @@ def delete_asset(
     key = asset.asset_key
     db.delete(asset)
     db.commit()
+    # 同步淘汰各采集器内存缓存，避免已删资产长期驻留内存
+    for attr in (
+        "mysql_collector",
+        "mysqld_exporter_collector",
+        "redis_collector",
+        "probe_collector",
+        "spring_actuator_collector",
+        "node_exporter_collector",
+    ):
+        collector = getattr(request.app.state, attr, None)
+        if collector is not None and hasattr(collector, "evict_asset"):
+            collector.evict_asset(key)
     return {"status": "deleted", "asset_key": key}
 
 
@@ -382,7 +400,12 @@ def get_overview(
 
     firing_states = (
         db.query(AlertState)
-        .filter(AlertState.asset_id.in_(asset_ids), AlertState.status == "firing")
+        .join(AlertRule, AlertState.rule_id == AlertRule.id)
+        .filter(
+            AlertState.asset_id.in_(asset_ids),
+            AlertState.status == "firing",
+            AlertRule.is_enabled.is_(True),
+        )
         .all()
         if asset_ids
         else []
@@ -464,9 +487,9 @@ def get_overview(
 
 
 class SimulateAnomalyRequest(BaseModel):
-    asset_key: str = Field(..., min_length=1)
-    metric_name: str = Field(..., min_length=1)
-    value: float
+    asset_key: str = Field(..., min_length=1, max_length=128)
+    metric_name: str = Field(..., min_length=1, max_length=128)
+    value: float = Field(..., allow_inf_nan=False)
     duration_seconds: int = Field(120, ge=10, le=3600)
     clear: bool = False
 

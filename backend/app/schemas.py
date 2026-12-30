@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from typing import Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -34,22 +35,46 @@ class EnvironmentOut(BaseModel):
 
 class MetricItemIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    value: float
-    unit: str = ""
+    value: float = Field(..., allow_inf_nan=False)
+    unit: str = Field("", max_length=32)
+
+    @field_validator("value")
+    @classmethod
+    def _ensure_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Metric value must be finite")
+        return v
+
+
+def _validate_labels(labels: Dict[str, str]) -> Dict[str, str]:
+    if len(labels) > 50:
+        raise ValueError("Too many labels (max 50)")
+    clean: Dict[str, str] = {}
+    for k, v in labels.items():
+        ks = str(k).strip()[:64]
+        vs = str(v).strip()[:256]
+        if ks:
+            clean[ks] = vs
+    return clean
 
 
 class IngestPayload(BaseModel):
     asset_key: str = Field(..., min_length=1, max_length=128)
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, max_length=128)
     env: str = Field("prod", min_length=1, max_length=64)
     category: str = Field("infra", pattern="^(infra|db|service)$")
     asset_type: str = Field("host", min_length=1, max_length=32)
-    target: str = ""
+    target: str = Field("", max_length=256)
     labels: Dict[str, str] = Field(default_factory=dict)
     agent_version: str = Field("", max_length=32)
     interval_seconds: int = Field(15, ge=5, le=3600)
     collected_at: Optional[dt.datetime] = None
-    metrics: List[MetricItemIn] = Field(default_factory=list)
+    metrics: List[MetricItemIn] = Field(default_factory=list, max_length=500)
+
+    @field_validator("labels")
+    @classmethod
+    def _check_labels(cls, v: Dict[str, str]) -> Dict[str, str]:
+        return _validate_labels(v)
 
 
 class IngestResponse(BaseModel):
@@ -70,13 +95,18 @@ class LogEntryIn(BaseModel):
 
 class LogIngestPayload(BaseModel):
     asset_key: str = Field(..., min_length=1, max_length=128)
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, max_length=128)
     env: str = Field("prod", min_length=1, max_length=64)
     category: str = Field("service", pattern="^(infra|db|service)$")
     asset_type: str = Field("java", min_length=1, max_length=32)
-    target: str = ""
+    target: str = Field("", max_length=256)
     labels: Dict[str, str] = Field(default_factory=dict)
     entries: List[LogEntryIn] = Field(default_factory=list, max_length=500)
+
+    @field_validator("labels")
+    @classmethod
+    def _check_labels(cls, v: Dict[str, str]) -> Dict[str, str]:
+        return _validate_labels(v)
 
 
 class LogIngestResponse(BaseModel):

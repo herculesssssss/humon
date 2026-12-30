@@ -1,11 +1,88 @@
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
+import logging
+import re
+import socket
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+
+logger = logging.getLogger("humon.notifier")
+
+_SECRET_QUERY_RE = re.compile(
+    r"((?:key|access_token|token|secret|password|sign)=)([^&\s'\"]+)",
+    re.IGNORECASE,
+)
+_HOOK_PATH_RE = re.compile(r"(/hook/)([^/?&\s'\"]+)", re.IGNORECASE)
+
+
+def sanitize_url_secrets(text: str) -> str:
+    """脱敏 URL 或异常报文中的密钥参数与 Hook Token，防止泄露到告警审计表与日志。"""
+    if not text:
+        return ""
+    masked = _SECRET_QUERY_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)[:4]}****" if len(m.group(2)) > 4 else f"{m.group(1)}****",
+        text,
+    )
+    masked = _HOOK_PATH_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)[:4]}****" if len(m.group(2)) > 4 else f"{m.group(1)}****",
+        masked,
+    )
+    return masked
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, allow_private: bool) -> bool:
+    # 云元数据地址 169.254.169.254 / link-local 始终禁止
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+        return True
+    if allow_private:
+        return False
+    return ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_reserved
+
+
+def validate_webhook_url(url: str, allow_private: bool = False) -> Tuple[bool, str]:
+    """校验 Webhook URL 合法性并阻断 SSRF（默认拦截环回、内网及云元数据网段）。"""
+    raw = (url or "").strip()
+    if not raw:
+        return False, "Webhook URL is required"
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return False, "Webhook URL must use http or https scheme"
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False, "Webhook URL must include a valid hostname"
+    if not allow_private and host in ("localhost", "localhost.localdomain", "metadata.google.internal"):
+        return False, "Webhook URL targeting loopback/metadata host is blocked"
+
+    # 先判断字面 IP
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _is_forbidden_ip(ip_obj, allow_private):
+            return False, f"Webhook URL targeting restricted IP ({host}) is blocked"
+        return True, ""
+    except ValueError:
+        pass
+
+    # 若域名可解析，对全部解析结果做 IP 网段校验（离线/DNS 不可达时放行给外发层处理）
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        for info in infos:
+            addr_str = info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(addr_str)
+            except ValueError:
+                continue
+            if _is_forbidden_ip(ip_obj, allow_private):
+                return False, f"Webhook host '{host}' resolves to restricted IP ({addr_str})"
+    except OSError:
+        pass
+
+    return True, ""
 
 
 def _resolve_tz(timezone_name: str) -> dt.tzinfo:
@@ -146,18 +223,18 @@ def format_webhook_payload(
         "event_type": first.event_type,
         "env": first.env_code,
         "count": len(items),
-        "panel_url": f"{public_base_url.rstrip('/')}/?tab=alerts",
+        "dashboard_url": f"{public_base_url.rstrip('/')}/?tab=alerts",
         "items": [
             {
                 "event_id": i.event_id,
                 "severity": i.severity,
-                "rule_name": i.rule_name,
                 "asset_id": i.asset_id,
                 "asset_name": i.asset_name,
                 "asset_target": i.asset_target,
+                "rule_name": i.rule_name,
                 "metric_name": i.metric_name,
                 "operator": i.operator,
-                "value": i.value,
+                "value": round(i.value, 2),
                 "threshold": i.threshold,
                 "labels": i.labels,
                 "occurred_at": i.occurred_at.isoformat() + "Z",
@@ -175,10 +252,12 @@ class WeComNotifier:
         timeout_seconds: float = 8.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         timezone_name: str = "Asia/Shanghai",
+        allow_private_webhooks: bool = False,
     ) -> None:
         self._timeout = timeout_seconds
         self._transport = transport
         self._timezone_name = timezone_name
+        self._allow_private_webhooks = allow_private_webhooks
 
     def set_timezone(self, timezone_name: str) -> None:
         if timezone_name:
@@ -189,9 +268,19 @@ class WeComNotifier:
     ) -> Tuple[bool, str]:
         if not webhook_url.strip():
             return False, "Empty webhook URL"
+        if self._transport is None:
+            ok_url, reason = validate_webhook_url(
+                webhook_url, allow_private=self._allow_private_webhooks
+            )
+            if not ok_url:
+                logger.warning("[Humon] Blocked unsafe webhook URL (%s): %s", channel_type, reason)
+                return False, reason
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
+                timeout=self._timeout,
+                transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
             ) as client:
                 resp = await client.post(webhook_url, json=payload)
                 resp.raise_for_status()
@@ -203,18 +292,21 @@ class WeComNotifier:
                     return True, ""
                 if isinstance(body, dict):
                     if channel_type in ("wecom", "dingtalk") and body.get("errcode", 0) != 0:
-                        return (
-                            False,
-                            f"{channel_type} error {body.get('errcode')}: {body.get('errmsg', '')}",
-                        )
+                        err = f"{channel_type} error {body.get('errcode')}: {body.get('errmsg', '')}"
+                        logger.warning("[Humon] Notification rejected: %s", sanitize_url_secrets(err))
+                        return False, sanitize_url_secrets(err)
                     if channel_type == "feishu":
                         code = body.get("code", body.get("StatusCode", 0))
                         if code != 0:
                             msg = body.get("msg", body.get("StatusMessage", ""))
-                            return False, f"feishu error {code}: {msg}"
+                            err = f"feishu error {code}: {msg}"
+                            logger.warning("[Humon] Notification rejected: %s", sanitize_url_secrets(err))
+                            return False, sanitize_url_secrets(err)
                 return True, ""
         except Exception as exc:
-            return False, str(exc)
+            safe_err = sanitize_url_secrets(str(exc))
+            logger.warning("[Humon] Notification delivery failed (%s): %s", channel_type, safe_err)
+            return False, safe_err
 
     async def send_markdown(self, webhook_url: str, content: str) -> Tuple[bool, str]:
         payload: Dict[str, object] = {"msgtype": "markdown", "markdown": {"content": content}}
@@ -297,10 +389,10 @@ class WeComNotifier:
 
         if ctype == "feishu":
             text = (
-                f"**通道名称**：{channel_name}\n"
-                f"**状态**：连通性正常\n"
-                f"**时间**：{now_str}\n"
-                f"[打开 Humon 监控面板]({base})"
+                f"- **通道名称**：{channel_name}\n"
+                f"- **状态**：连通性正常\n"
+                f"- **时间**：{now_str}\n"
+                f"- [打开 Humon 监控面板]({base})"
             )
             return await self._post_payload(
                 webhook_url,
@@ -323,8 +415,9 @@ class WeComNotifier:
                 "source": "humon",
                 "event_type": "test",
                 "channel_name": channel_name,
-                "panel_url": base,
-                "timestamp": now_str,
+                "status": "ok",
+                "sent_at": now_str,
+                "dashboard_url": base,
             },
             "webhook",
         )

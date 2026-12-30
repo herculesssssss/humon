@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.collectors.mock import derive_asset_status
 from app.collectors.node_exporter import parse_prometheus_text
 from app.models import Asset, utcnow
+from app.services.wecom import sanitize_url_secrets
 from app.store.base import MetricRecord, MetricStore
 
 logger = logging.getLogger("humon.mysql")
@@ -447,6 +448,7 @@ class MySQLCollector:
 
         now = utcnow()
         records: List[MetricRecord] = []
+        sem = asyncio.Semaphore(16)
 
         async def _probe_asset(
             asset: Asset,
@@ -454,12 +456,13 @@ class MySQLCollector:
             cfg = self._configs.get(asset.asset_key)
             if cfg is None:
                 return asset, None, "缺少 config.yaml 中的 mysql 连接配置"
-            try:
-                data = await asyncio.to_thread(self._query_instance, cfg)
-                return asset, data, None
-            except Exception as exc:
-                logger.warning("[Humon] MySQL probe failed for %s: %s", asset.asset_key, exc)
-                return asset, None, str(exc)[:300]
+            async with sem:
+                try:
+                    data = await asyncio.to_thread(self._query_instance, cfg)
+                    return asset, data, None
+                except Exception as exc:
+                    logger.warning("[Humon] MySQL probe failed for %s: %s", asset.asset_key, exc)
+                    return asset, None, str(exc)[:300]
 
         outcomes = await asyncio.gather(*(_probe_asset(a) for a in assets))
         for asset, data, err_msg in outcomes:
@@ -678,7 +681,7 @@ class MySQLExporterCollector:
         now = utcnow()
         records: List[MetricRecord] = []
         sem = asyncio.Semaphore(16)
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
             async def _scrape_one(asset: Asset) -> Tuple[Asset, Optional[str], Optional[str]]:
                 scrape_url = self._scrape_urls.get(asset.asset_key) or asset.target
                 async with sem:
@@ -687,12 +690,13 @@ class MySQLExporterCollector:
                         resp.raise_for_status()
                         return asset, resp.text, None
                     except Exception as exc:
+                        safe_err = sanitize_url_secrets(str(exc))[:300]
                         logger.warning(
                             "[Humon] mysqld_exporter scrape failed for %s: %s",
                             asset.asset_key,
-                            exc,
+                            safe_err,
                         )
-                        return asset, None, str(exc)[:300]
+                        return asset, None, safe_err
 
             outcomes = await asyncio.gather(*(_scrape_one(a) for a in assets))
             for asset, body, err_msg in outcomes:

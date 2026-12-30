@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -11,19 +12,26 @@ from sqlalchemy.orm import Session
 from app.models import AssetLatestMetric, MetricSample
 from app.store.base import MetricRecord
 
+_UPSERT_CHUNK_SIZE = 150
+
 
 def upsert_latest_metrics(db: Session, records: List[MetricRecord]) -> int:
-    """将本批次指标的最新采样值写入 asset_latest_metrics 快照表（按时间单调更新）。"""
+    """将本批次指标的最新采样值写入 asset_latest_metrics 快照表（过滤非有限浮点并分片防 SQL 变量超限）。"""
     if not records:
         return 0
 
-    # 同一批写入（如 seed_history）可能包含同一指标的多个历史点，先在内存中归并取最新时间点
     latest_by_key: Dict[Tuple[int, str], MetricRecord] = {}
     for rec in records:
+        val = float(rec.value)
+        if not math.isfinite(val):
+            continue
         key = (rec.asset_id, rec.metric_name)
         prev = latest_by_key.get(key)
         if prev is None or rec.collected_at >= prev.collected_at:
             latest_by_key[key] = rec
+
+    if not latest_by_key:
+        return 0
 
     rows = [
         {
@@ -40,19 +48,20 @@ def upsert_latest_metrics(db: Session, records: List[MetricRecord]) -> int:
     dialect_name = bind.dialect.name if bind is not None else "sqlite"
 
     if dialect_name == "sqlite":
-        stmt = sqlite_insert(AssetLatestMetric).values(rows)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["asset_id", "metric_name"],
-            set_={
-                "value": stmt.excluded.value,
-                "unit": stmt.excluded.unit,
-                "collected_at": stmt.excluded.collected_at,
-            },
-            where=stmt.excluded.collected_at >= AssetLatestMetric.collected_at,
-        )
-        db.execute(stmt)
+        for start in range(0, len(rows), _UPSERT_CHUNK_SIZE):
+            chunk = rows[start : start + _UPSERT_CHUNK_SIZE]
+            stmt = sqlite_insert(AssetLatestMetric).values(chunk)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["asset_id", "metric_name"],
+                set_={
+                    "value": stmt.excluded.value,
+                    "unit": stmt.excluded.unit,
+                    "collected_at": stmt.excluded.collected_at,
+                },
+                where=stmt.excluded.collected_at >= AssetLatestMetric.collected_at,
+            )
+            db.execute(stmt)
     else:
-        # 兼容非 SQLite 关系数据库
         for item in rows:
             existing = db.get(AssetLatestMetric, (item["asset_id"], item["metric_name"]))
             if existing is None:
@@ -130,6 +139,9 @@ class SQLiteMetricStore:
     def write_batch(self, db: Session, records: List[MetricRecord]) -> int:
         if not records:
             return 0
+        finite_records = [r for r in records if math.isfinite(float(r.value))]
+        if not finite_records:
+            return 0
         objs = [
             MetricSample(
                 asset_id=r.asset_id,
@@ -138,10 +150,10 @@ class SQLiteMetricStore:
                 unit=r.unit,
                 collected_at=r.collected_at,
             )
-            for r in records
+            for r in finite_records
         ]
         db.add_all(objs)
-        upsert_latest_metrics(db, records)
+        upsert_latest_metrics(db, finite_records)
         db.flush()
         return len(objs)
 

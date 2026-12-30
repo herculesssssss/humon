@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import threading
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
@@ -54,6 +55,8 @@ class VictoriaMetricsStore:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self._lock = threading.Lock()
+        self._closed = False
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=timeout_seconds,
@@ -62,10 +65,12 @@ class VictoriaMetricsStore:
         )
 
     def close(self) -> None:
-        try:
-            self._client.close()
-        except Exception:
-            pass
+        with self._lock:
+            self._closed = True
+            try:
+                self._client.close()
+            except Exception:
+                pass
 
     def _encode_jsonl(self, records: List[MetricRecord]) -> str:
         """按 (asset_id, metric_name, unit) 聚合为 VictoriaMetrics /api/v1/import JSONL 格式。"""
@@ -97,12 +102,15 @@ class VictoriaMetricsStore:
         if not records:
             return 0
 
-        # 1. 始终先更新 SQLite 最新值快照表，保障首页列表与告警引擎 0 延迟且抗 VM 瞬时重启
+        # 1. 先更新 SQLite 最新值快照表并立即提交，确保在发起 VM 网络 I/O 前释放 SQLite 写锁（杜绝 database is locked）
         upsert_latest_metrics(db, records)
+        db.commit()
 
         # 2. 批量导入 VictoriaMetrics（遇瞬时网络抖动重试一次，失败记录警告不阻断主采集循环）
         body = self._encode_jsonl(records)
         if not body:
+            return 0
+        if self._closed:
             return 0
 
         last_err: Optional[Exception] = None
@@ -122,7 +130,7 @@ class VictoriaMetricsStore:
                 continue
 
         logger.warning("[Humon] VictoriaMetrics write_batch failed (%d records): %s", len(records), last_err)
-        return len(records)
+        return 0
 
     def query_latest_by_assets(
         self, db: Session, asset_ids: List[int]

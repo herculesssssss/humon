@@ -485,6 +485,10 @@ class MockCollector:
     def collect_once(self, db: Session, store: MetricStore) -> int:
         asset_map = self.ensure_assets(db)
         now = utcnow()
+        # 清理已过期的模拟异常覆写，防止传入不存在 key 导致内存滞留
+        expired_keys = [k for k, v in self._overrides.items() if v.expires_at <= now]
+        for k in expired_keys:
+            self._overrides.pop(k, None)
         phase = now.timestamp() / 90.0
         records: List[MetricRecord] = []
         for spec in self._specs:
@@ -508,55 +512,6 @@ class MockCollector:
         self._emit_service_logs(db, asset_map, now)
         db.commit()
         return written
-
-    def _emit_service_logs(
-        self, db: Session, asset_map: Dict[str, Asset], now: dt.datetime
-    ) -> None:
-        """为演示服务生成 Java / Spring Boot 示例日志（含多行堆栈），并限制单服务演示日志条数。"""
-        for spec in self._specs:
-            if spec.category != "service":
-                continue
-            asset = asset_map.get(spec.asset_key)
-            if asset is None:
-                continue
-            existing = db.query(LogEntry.id).filter(LogEntry.asset_id == asset.id).first()
-            if existing is None:
-                # 首次回填近期 14 条混合级别日志，确保打开即有完整排障体验
-                seed_rows: List[LogEntry] = []
-                for idx in range(14):
-                    level, logger_name, msg, stack = _DEMO_JAVA_LOGS[idx % len(_DEMO_JAVA_LOGS)]
-                    seed_rows.append(
-                        LogEntry(
-                            asset_id=asset.id,
-                            source="app.log",
-                            level=level,
-                            logger_name=logger_name,
-                            message=msg,
-                            stack_trace=stack,
-                            logged_at=now - dt.timedelta(minutes=(14 - idx) * 2),
-                        )
-                    )
-                db.add_all(seed_rows)
-                db.flush()
-            else:
-                # 每轮采样追加 1 条最新日志，方便体验实时 tail 刷新
-                pick = random.choices(
-                    _DEMO_JAVA_LOGS, weights=[40, 20, 25, 8, 2, 4, 1], k=1
-                )[0]
-                level, logger_name, msg, stack = pick
-                db.add(
-                    LogEntry(
-                        asset_id=asset.id,
-                        source="app.log",
-                        level=level,
-                        logger_name=logger_name,
-                        message=msg,
-                        stack_trace=stack,
-                        logged_at=now,
-                    )
-                )
-                db.flush()
-                prune_asset_logs_ring(db, asset.id, 300)
 
 
 def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:

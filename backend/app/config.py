@@ -56,7 +56,9 @@ class Settings:
     group_window_seconds: int = 20
     timezone: str = "Asia/Shanghai"
     trust_proxy: bool = False
+    allow_private_webhooks: bool = False
     max_ingest_bytes: int = 2 * 1024 * 1024
+    jwt_secret_ephemeral: bool = False
     public_base_url: str = "http://localhost:5173"
     cors_origins: List[str] = field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -67,9 +69,11 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         jwt_secret = os.getenv("HUMON_JWT_SECRET", "").strip()
+        jwt_ephemeral = False
         if not jwt_secret:
             # 未显式提供时生成进程级随机密钥，避免硬编码弱密钥
             jwt_secret = secrets.token_urlsafe(32)
+            jwt_ephemeral = True
 
         cors_raw = os.getenv(
             "HUMON_CORS_ORIGINS",
@@ -112,9 +116,14 @@ class Settings:
             timezone=os.getenv("HUMON_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai",
             trust_proxy=os.getenv("HUMON_TRUST_PROXY", "false").strip().lower()
             in ("1", "true", "yes", "on"),
+            allow_private_webhooks=os.getenv("HUMON_ALLOW_PRIVATE_WEBHOOKS", "false")
+            .strip()
+            .lower()
+            in ("1", "true", "yes", "on"),
             max_ingest_bytes=max(
                 64 * 1024, int(os.getenv("HUMON_MAX_INGEST_BYTES", str(2 * 1024 * 1024)))
             ),
+            jwt_secret_ephemeral=jwt_ephemeral,
             public_base_url=os.getenv("HUMON_PUBLIC_BASE_URL", "http://localhost:5173").rstrip(
                 "/"
             ),

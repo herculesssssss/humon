@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Type, TypeVar
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth import get_db, verify_agent_token
@@ -10,9 +13,11 @@ from app.services.logs import ingest_logs_payload
 
 router = APIRouter(prefix="/api", tags=["ingest"])
 
+_T = TypeVar("_T", bound=BaseModel)
 
-async def _enforce_ingest_body_limit(request: Request) -> None:
-    """限制单次上报请求体大小，防止异常服务日志爆发打满内存或 SQLite。"""
+
+async def _read_bounded_json(request: Request, model_cls: Type[_T]) -> _T:
+    """在鉴权通过后按流式分块读取并校验上报体，彻底阻断未鉴权缓冲与 Chunked OOM。"""
     max_bytes = int(getattr(request.app.state.settings, "max_ingest_bytes", 2 * 1024 * 1024))
     content_length = request.headers.get("content-length")
     if content_length:
@@ -24,32 +29,44 @@ async def _enforce_ingest_body_limit(request: Request) -> None:
                 )
         except ValueError:
             pass
-    body = await request.body()
-    if len(body) > max_bytes:
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Payload exceeds maximum allowed size ({max_bytes} bytes)",
+            )
+
+    try:
+        return model_cls.model_validate_json(bytes(buf))
+    except ValidationError as exc:
+        # 必须关闭 include_input，防止非法输入中的 NaN/Inf 回显到 422 响应触发 JSON 序列化 500
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Payload exceeds maximum allowed size ({max_bytes} bytes)",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_input=False),
         )
 
 
 @router.post("/ingest", response_model=IngestResponse)
-def push_ingest(
-    payload: IngestPayload,
+async def push_ingest(
     request: Request,
-    _limit: None = Depends(_enforce_ingest_body_limit),
     _token: str = Depends(verify_agent_token),
     db: Session = Depends(get_db),
 ) -> IngestResponse:
+    payload = await _read_bounded_json(request, IngestPayload)
     return ingest_agent_payload(db, request.app.state.metric_store, payload)
 
 
 @router.post("/ingest/logs", response_model=LogIngestResponse)
-def push_ingest_logs(
-    payload: LogIngestPayload,
+async def push_ingest_logs(
     request: Request,
-    _limit: None = Depends(_enforce_ingest_body_limit),
     _token: str = Depends(verify_agent_token),
     db: Session = Depends(get_db),
 ) -> LogIngestResponse:
+    payload = await _read_bounded_json(request, LogIngestPayload)
     max_logs = getattr(request.app.state.settings, "max_logs_per_asset", 5000)
     return ingest_logs_payload(db, payload, max_logs_per_asset=max_logs)

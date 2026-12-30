@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -11,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.collectors.mock import derive_asset_status
 from app.models import Asset, utcnow
+from app.services.wecom import sanitize_url_secrets
 from app.store.base import MetricRecord, MetricStore
+
+logger = logging.getLogger("humon.node_exporter")
 
 _LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|NaN|\+Inf|-Inf)"
@@ -102,7 +107,7 @@ def parse_prometheus_text(text: str) -> List[PromSample]:
             value = float(val_str)
         except ValueError:
             continue
-        if value != value:  # NaN
+        if not math.isfinite(value):  # 过滤 NaN / +Inf / -Inf，避免污染 JSON 序列化
             continue
         labels: Dict[str, str] = {}
         if labels_raw:
@@ -119,6 +124,10 @@ class NodeExporterCollector:
         self._timeout = timeout_seconds
         self._prev: Dict[str, _CounterSnapshot] = {}
         self._diagnostics: Dict[str, Dict[str, str]] = {}
+
+    def evict_asset(self, asset_key: str) -> None:
+        self._prev.pop(asset_key, None)
+        self._diagnostics.pop(asset_key, None)
 
     def get_diagnostics(self, asset_key: str) -> Dict[str, str]:
         return dict(self._diagnostics.get(asset_key, {}))
@@ -296,7 +305,7 @@ class NodeExporterCollector:
         now = utcnow()
         records: List[MetricRecord] = []
         sem = asyncio.Semaphore(16)
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with httpx.AsyncClient(timeout=self._timeout, trust_env=False) as client:
             async def _scrape_one(asset: Asset) -> Tuple[Asset, Optional[str], Optional[str]]:
                 async with sem:
                     try:
@@ -304,7 +313,9 @@ class NodeExporterCollector:
                         resp.raise_for_status()
                         return asset, resp.text, None
                     except Exception as exc:
-                        return asset, None, str(exc)[:300]
+                        safe_err = sanitize_url_secrets(str(exc))[:300]
+                        logger.warning("[Humon] node_exporter scrape failed for %s: %s", asset.asset_key, safe_err)
+                        return asset, None, safe_err
 
             outcomes = await asyncio.gather(*(_scrape_one(a) for a in assets))
             for asset, body, err_msg in outcomes:

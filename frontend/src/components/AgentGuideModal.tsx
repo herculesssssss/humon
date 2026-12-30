@@ -106,8 +106,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white shadow-level-3">
-        <div className="flex items-center justify-between border-b border-[#ededed] px-6 py-4">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-[12px] border border-[#dfdfdf] bg-white shadow-level-3">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#ededed] px-6 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-[#171717] text-[#3ecf8e]">
               <Terminal className="h-4 w-4" />
@@ -124,7 +124,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
           </button>
         </div>
 
-        <div className="space-y-5 p-6">
+        <div className="flex-1 space-y-5 overflow-y-auto p-6">
           <p className="text-[13px] text-[#525252]">{t("agentGuide.desc")}</p>
 
           {/* 参数定制栏 */}

@@ -46,7 +46,26 @@ def _encode_resp_command(*parts: str) -> bytes:
     return b"".join(chunks)
 
 
-def _read_resp_reply(fp: Any) -> Any:
+_MAX_RESP_BULK_BYTES = 16 * 1024 * 1024
+_MAX_RESP_ARRAY_LEN = 10_000
+_MAX_RESP_DEPTH = 8
+
+
+def _read_exact(fp: Any, length: int) -> bytes:
+    buf = bytearray()
+    remaining = length
+    while remaining > 0:
+        chunk = fp.read(remaining)
+        if not chunk:
+            raise ConnectionError("Redis connection closed before bulk payload completed")
+        buf.extend(chunk)
+        remaining -= len(chunk)
+    return bytes(buf)
+
+
+def _read_resp_reply(fp: Any, depth: int = 0) -> Any:
+    if depth > _MAX_RESP_DEPTH:
+        raise RuntimeError("Redis RESP nesting depth exceeded")
     prefix = fp.read(1)
     if not prefix:
         raise ConnectionError("Redis connection closed unexpectedly")
@@ -62,14 +81,18 @@ def _read_resp_reply(fp: Any) -> Any:
         length = int(text)
         if length < 0:
             return None
-        data = fp.read(length)
-        fp.read(2)  # trailing \r\n
+        if length > _MAX_RESP_BULK_BYTES:
+            raise RuntimeError(f"Redis bulk reply too large: {length} bytes")
+        data = _read_exact(fp, length)
+        _read_exact(fp, 2)  # trailing \r\n
         return data.decode("utf-8", errors="replace")
     if prefix == b"*":
         count = int(text)
         if count < 0:
             return None
-        return [_read_resp_reply(fp) for _ in range(count)]
+        if count > _MAX_RESP_ARRAY_LEN:
+            raise RuntimeError(f"Redis array reply too large: {count} items")
+        return [_read_resp_reply(fp, depth + 1) for _ in range(count)]
     raise RuntimeError(f"Unexpected Redis RESP prefix: {prefix!r}")
 
 
@@ -182,6 +205,17 @@ class RedisCollector:
 
     def reload_from_yaml(self, yaml_data: Dict[str, Any]) -> None:
         self._configs = _parse_redis_configs(yaml_data)
+        valid = set(self._configs.keys())
+        for k in list(self._prev.keys()):
+            if k not in valid:
+                self._prev.pop(k, None)
+        for k in list(self._diagnostics.keys()):
+            if k not in valid:
+                self._diagnostics.pop(k, None)
+
+    def evict_asset(self, asset_key: str) -> None:
+        self._prev.pop(asset_key, None)
+        self._diagnostics.pop(asset_key, None)
 
     def get_diagnostics(self, asset_key: str) -> Dict[str, str]:
         return dict(self._diagnostics.get(asset_key, {}))
@@ -190,11 +224,12 @@ class RedisCollector:
     def _query_instance(cfg: RedisTargetConfig) -> Tuple[Dict[str, str], Optional[float]]:
         raw_sock = socket.create_connection((cfg.host, cfg.port), timeout=cfg.connect_timeout)
         sock: socket.socket = raw_sock
-        if cfg.ssl:
-            ctx = ssl.create_default_context()
-            sock = ctx.wrap_socket(raw_sock, server_hostname=cfg.host)
-        sock.settimeout(cfg.connect_timeout)
+        fp: Any = None
         try:
+            if cfg.ssl:
+                ctx = ssl.create_default_context()
+                sock = ctx.wrap_socket(raw_sock, server_hostname=cfg.host)
+            sock.settimeout(cfg.connect_timeout)
             fp = sock.makefile("rb")
             if cfg.password:
                 if cfg.username:
@@ -218,10 +253,20 @@ class RedisCollector:
                     pass
             return info_map, maxclients
         finally:
+            if fp is not None:
+                try:
+                    fp.close()
+                except Exception:
+                    pass
             try:
                 sock.close()
             except Exception:
                 pass
+            if sock is not raw_sock:
+                try:
+                    raw_sock.close()
+                except Exception:
+                    pass
 
     def extract_from_info(
         self,
@@ -330,6 +375,7 @@ class RedisCollector:
 
         now = utcnow()
         records: List[MetricRecord] = []
+        sem = asyncio.Semaphore(16)
 
         async def _probe_one(
             asset: Asset,
@@ -339,12 +385,13 @@ class RedisCollector:
                 cfg = _parse_redis_target_config({"target": asset.target})
             if cfg is None:
                 return asset, None, "缺少 Redis 连接地址配置"
-            try:
-                data = await asyncio.to_thread(self._query_instance, cfg)
-                return asset, data, None
-            except Exception as exc:
-                logger.warning("[Humon] Redis probe failed for %s: %s", asset.asset_key, exc)
-                return asset, None, str(exc)[:300]
+            async with sem:
+                try:
+                    data = await asyncio.to_thread(self._query_instance, cfg)
+                    return asset, data, None
+                except Exception as exc:
+                    logger.warning("[Humon] Redis probe failed for %s: %s", asset.asset_key, exc)
+                    return asset, None, str(exc)[:300]
 
         outcomes = await asyncio.gather(*(_probe_one(a) for a in assets))
         for asset, data, err_msg in outcomes:

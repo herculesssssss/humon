@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,8 @@ from app.models import (
 )
 from app.services.wecom import AlertNotificationItem, WeComNotifier, format_wecom_markdown
 from app.store.base import MetricStore
+
+logger = logging.getLogger("humon.alerts")
 
 
 def compare_threshold(value: float, operator: str, threshold: float) -> bool:
@@ -78,6 +81,9 @@ class AlertEngine:
         self._default_group_window = max(1, default_group_window_seconds)
         self._batches: Dict[str, _PendingBatch] = {}
 
+    def set_default_group_window(self, seconds: int) -> None:
+        self._default_group_window = max(1, int(seconds))
+
     def _enqueue(
         self,
         channel_id: Optional[int],
@@ -104,19 +110,26 @@ class AlertEngine:
         """按所有启用规则评估最新指标，推进状态机并入队待推送事件。"""
         current = now or utcnow()
         rules = db.query(AlertRule).filter(AlertRule.is_enabled.is_(True)).all()
-        if not rules:
-            return {"evaluated": 0, "fired": 0, "resolved": 0}
-
         assets = db.query(Asset).all()
-        if not assets:
+        existing_states: Dict[Tuple[int, int], AlertState] = {
+            (st.rule_id, st.asset_id): st for st in db.query(AlertState).all()
+        }
+        if not rules or not assets:
+            cleaned = False
+            for st in existing_states.values():
+                if st.status in ("firing", "pending"):
+                    st.status = "ok"
+                    st.consecutive_hits = 0
+                    st.acked_by = None
+                    st.acked_at = None
+                    st.updated_at = current
+                    cleaned = True
+            if cleaned:
+                db.commit()
             return {"evaluated": 0, "fired": 0, "resolved": 0}
 
         env_map = {e.id: e.code for e in db.query(Environment).all()}
         latest_map = store.query_latest_by_assets(db, [a.id for a in assets])
-
-        existing_states: Dict[Tuple[int, int], AlertState] = {
-            (st.rule_id, st.asset_id): st for st in db.query(AlertState).all()
-        }
         default_channel = (
             db.query(NotificationChannel)
             .filter(NotificationChannel.is_enabled.is_(True))
@@ -134,6 +147,7 @@ class AlertEngine:
         )
 
         stats = {"evaluated": 0, "fired": 0, "resolved": 0}
+        active_pairs: Set[Tuple[int, int]] = set()
         for rule in rules:
             selector = rule.selector
             for asset in assets:
@@ -147,6 +161,7 @@ class AlertEngine:
                 if metric_entry is None:
                     continue
 
+                active_pairs.add((rule.id, asset.id))
                 stats["evaluated"] += 1
                 val = float(metric_entry["value"])
                 hit = compare_threshold(val, rule.operator, rule.threshold)
@@ -335,7 +350,23 @@ class AlertEngine:
                                 now=current,
                             )
 
+        # 清理已禁用规则或已不再匹配 selector 的僵尸告警状态（防 Ghost Alerts 长期滞留）
+        for pair, st in existing_states.items():
+            if pair not in active_pairs and st.status in ("firing", "pending"):
+                st.status = "ok"
+                st.consecutive_hits = 0
+                st.acked_by = None
+                st.acked_at = None
+                st.updated_at = current
+
         db.commit()
+        if stats["fired"] or stats["resolved"]:
+            logger.info(
+                "[Humon] Alert evaluation complete: evaluated=%d fired=%d resolved=%d",
+                stats["evaluated"],
+                stats["fired"],
+                stats["resolved"],
+            )
         return stats
 
     async def flush_due_batches(

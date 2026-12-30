@@ -4,6 +4,7 @@ import datetime as dt
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Asset, Environment, LogEntry, utcnow
@@ -73,36 +74,48 @@ def ingest_logs_payload(
     """接收 humon-agent 批量推送的应用服务日志，自动注册服务资产并执行环形上限保护。"""
     env = db.query(Environment).filter(Environment.code == payload.env).first()
     if env is None:
-        env = Environment(
-            code=payload.env,
-            name=payload.env.title(),
-            region="default",
-            sort_order=50,
-            is_active=True,
-            source="agent",
-        )
-        db.add(env)
-        db.flush()
+        try:
+            with db.begin_nested():
+                env = Environment(
+                    code=payload.env,
+                    name=payload.env.title(),
+                    region="default",
+                    sort_order=50,
+                    is_active=True,
+                    source="agent",
+                )
+                db.add(env)
+                db.flush()
+        except IntegrityError:
+            env = db.query(Environment).filter(Environment.code == payload.env).first()
+            if env is None:
+                raise
 
     now = utcnow()
     asset = db.query(Asset).filter(Asset.asset_key == payload.asset_key).first()
     if asset is None:
-        asset = Asset(
-            asset_key=payload.asset_key,
-            env_id=env.id,
-            category=payload.category,
-            asset_type=payload.asset_type,
-            name=payload.name or payload.asset_key,
-            target=payload.target,
-            collector_type="humon_agent",
-            heartbeat_timeout_seconds=120,
-            status="healthy",
-            source="agent",
-            last_seen_at=now,
-        )
-        asset.labels = payload.labels
-        db.add(asset)
-        db.flush()
+        try:
+            with db.begin_nested():
+                asset = Asset(
+                    asset_key=payload.asset_key,
+                    env_id=env.id,
+                    category=payload.category,
+                    asset_type=payload.asset_type,
+                    name=payload.name or payload.asset_key,
+                    target=payload.target,
+                    collector_type="humon_agent",
+                    heartbeat_timeout_seconds=120,
+                    status="healthy",
+                    source="agent",
+                    last_seen_at=now,
+                )
+                asset.labels = payload.labels
+                db.add(asset)
+                db.flush()
+        except IntegrityError:
+            asset = db.query(Asset).filter(Asset.asset_key == payload.asset_key).first()
+            if asset is None:
+                raise
     else:
         asset.last_seen_at = now
         if payload.labels:
@@ -170,13 +183,14 @@ def query_asset_logs(
 
     needle = (q_text or "").strip()
     if needle:
-        pattern = f"%{needle}%"
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         filtered_q = filtered_q.filter(
             or_(
-                LogEntry.message.ilike(pattern),
-                LogEntry.stack_trace.ilike(pattern),
-                LogEntry.logger_name.ilike(pattern),
-                LogEntry.source.ilike(pattern),
+                LogEntry.message.ilike(pattern, escape="\\"),
+                LogEntry.stack_trace.ilike(pattern, escape="\\"),
+                LogEntry.logger_name.ilike(pattern, escape="\\"),
+                LogEntry.source.ilike(pattern, escape="\\"),
             )
         )
 

@@ -11,11 +11,13 @@ import {
   KeyRound,
   Layers,
   LogOut,
+  Menu,
   RefreshCw,
   Search,
   Server,
   Tag,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -95,6 +97,7 @@ export const App: React.FC = () => {
   const [agentGuideOpen, setAgentGuideOpen] = useState(false);
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   // 将核心筛选与下钻状态同步至 URL Query（默认值省略，保持链接简洁）
@@ -346,7 +349,10 @@ export const App: React.FC = () => {
       <button
         key={item.key}
         type="button"
-        onClick={() => setTab(item.key)}
+        onClick={() => {
+          setTab(item.key);
+          setMobileNavOpen(false);
+        }}
         className={`group relative flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-[14px] transition-colors ${
           active
             ? "border border-[#dfdfdf] bg-white font-medium text-[#111111] shadow-level-1"
@@ -380,8 +386,20 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex h-screen overflow-hidden bg-white text-[#111111]">
-      {/* 左侧导航栏 */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[#ededed] bg-[#fafafa]">
+      {/* 移动端导航遮罩 */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-[#111111]/30 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* 左侧导航栏（桌面端常驻，移动端平滑抽屉） */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-[#ededed] bg-[#fafafa] transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileNavOpen ? "translate-x-0 shadow-level-3" : "-translate-x-full"
+        }`}
+      >
         <div className="flex h-14 items-center justify-between border-b border-[#ededed] px-4">
           <div className="flex items-center gap-2.5">
             <HumonLogo size={26} />
@@ -389,6 +407,7 @@ export const App: React.FC = () => {
               Humon
             </span>
           </div>
+          <div className="flex items-center gap-1">
           <div className="relative" ref={modeMenuRef}>
             <button
               type="button"
@@ -429,6 +448,15 @@ export const App: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label={t("drawer.close")}
+            className="rounded-[6px] p-1 text-[#525252] hover:bg-[#efefef] hover:text-[#111111] lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
           </div>
         </div>
 
@@ -532,8 +560,17 @@ export const App: React.FC = () => {
       {/* 右侧主区域 */}
       <div className="flex min-w-0 flex-1 flex-col bg-white">
         {/* 顶栏 */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#ededed] bg-white px-6">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#ededed] bg-white px-3 sm:gap-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-[#dfdfdf] bg-white text-[#525252] transition-colors hover:border-[#c7c7c7] hover:text-[#111111] lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
             <Select
               ariaLabel="environment"
               value={env}
@@ -543,7 +580,7 @@ export const App: React.FC = () => {
               }}
               options={envOptions}
               prefix={<Layers className="h-3.5 w-3.5" />}
-              className="w-40"
+              className="w-32 sm:w-40"
             />
 
             <Select
@@ -552,11 +589,11 @@ export const App: React.FC = () => {
               onChange={setLabelFilter}
               options={labelOptions}
               prefix={<Tag className="h-3.5 w-3.5" />}
-              className="w-44"
+              className="hidden w-44 md:block"
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {updatedTimeStr && (
               <span
                 className="hidden items-center gap-1.5 pr-1 text-xs tabular-nums text-[#6b7280] xl:inline-flex"
@@ -599,7 +636,7 @@ export const App: React.FC = () => {
               options={refreshOptions}
               prefix={<Clock className="h-3.5 w-3.5" />}
               align="right"
-              className="w-28"
+              className="hidden w-28 sm:block"
             />
 
             <button

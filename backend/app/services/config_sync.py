@@ -144,6 +144,9 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                 asset.name = str(item.get("name") or asset.name)
                 asset.target = safe_target
                 asset.collector_type = str(item.get("collector_type") or asset.collector_type)
+                asset.heartbeat_timeout_seconds = int(
+                    item.get("heartbeat_timeout_seconds", asset.heartbeat_timeout_seconds)
+                )
                 asset.labels = item.get("labels") or {}
             stats["assets"] += 1
 
@@ -230,8 +233,11 @@ def sync_declarative_config(db: Session, yaml_data: Dict[str, Any]) -> Dict[str,
                 rule.cooldown_seconds = max(
                     10, int(item.get("cooldown_seconds", rule.cooldown_seconds))
                 )
-                if linked_channel_id is not None:
-                    rule.channel_id = linked_channel_id
+                rule.group_window_seconds = max(
+                    1, int(item.get("group_window_seconds", rule.group_window_seconds))
+                )
+                # 支持从 YAML 中清空 channel 绑定
+                rule.channel_id = linked_channel_id
                 rule.is_enabled = bool(item.get("is_enabled", rule.is_enabled))
                 rule.selector = item.get("selector") or {}
             stats["rules"] += 1

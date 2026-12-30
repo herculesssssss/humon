@@ -23,8 +23,21 @@ def _m001_add_asset_agent_version(conn: Connection) -> None:
         )
 
 
+def _m002_add_user_token_version(conn: Connection) -> None:
+    """为 users 表补充 token_version 字段，支持修改密码后立即吊销历史 JWT。"""
+    inspector = inspect(conn)
+    if "users" not in inspector.get_table_names():
+        return
+    cols = {c["name"] for c in inspector.get_columns("users")}
+    if "token_version" not in cols:
+        conn.execute(
+            text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+        )
+
+
 MIGRATIONS: List[Tuple[str, MigrationFn]] = [
     ("001_add_asset_agent_version", _m001_add_asset_agent_version),
+    ("002_add_user_token_version", _m002_add_user_token_version),
 ]
 
 
