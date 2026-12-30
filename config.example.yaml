@@ -11,6 +11,16 @@ storage:
 alerting:
   group_window_seconds: 20
 
+# Optional UI asset status thresholds (visual badges, progress bars & trend line only;
+# independent from alert_rules). Supports hot-reload without restarting containers.
+status_thresholds:
+  infra_cpu_warning: 70
+  infra_cpu_critical: 85
+  infra_mem_warning: 80
+  infra_mem_critical: 90
+  infra_disk_warning: 80
+  infra_disk_critical: 90
+
 environments:
   - code: prod
     name: Production

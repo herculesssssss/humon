@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api, AssetDetail } from "../api/client";
+import { api, AssetDetail, StatusThresholds } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import {
   computeStats,
@@ -31,6 +31,7 @@ interface AssetDrawerProps {
   assetId: number | null;
   timeRange: string;
   collectorMode: string;
+  statusThresholds: StatusThresholds;
   activeLabel?: string;
   onToggleLabel?: (label: string) => void;
   onClose: () => void;
@@ -59,6 +60,7 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   assetId,
   timeRange,
   collectorMode,
+  statusThresholds,
   activeLabel = "",
   onToggleLabel,
   onClose,
@@ -452,7 +454,11 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
                           <span className="text-xs tabular-nums text-[#6b7280]">
                             {formatDiskCapacity(part.usedGb, part.totalGb)}
                           </span>
-                          <MiniBar value={part.usagePct} />
+                          <MiniBar
+                            value={part.usagePct}
+                            warn={statusThresholds.infra_disk_warning}
+                            crit={statusThresholds.infra_disk_critical}
+                          />
                         </div>
                       </div>
                     ))}

@@ -180,6 +180,12 @@ node_disk_writes_completed_total{device="vda"} 3400
     assert m2["infra.disk.io_util_pct"] == 45.0
     assert m2["infra.disk.iops"] == 100.0
     assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.proc.up": 0.0}) == "critical"
+    # 默认阈值：CPU 70/85，内存与磁盘 80/90
+    assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.cpu.usage_pct": 69.9}) == "healthy"
+    assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.cpu.usage_pct": 70.0}) == "warning"
+    assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.cpu.usage_pct": 85.0}) == "critical"
+    assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.mem.usage_pct": 80.0}) == "warning"
+    assert derive_asset_status("infra", {"infra.node.up": 1.0, "infra.disk.usage_pct": 80.0}) == "warning"
 
 
 def test_probe_collector_and_config_hot_reload(tmp_path: Path, monkeypatch) -> None:
@@ -382,3 +388,104 @@ def test_maintenance_window_and_multichannel_notifiers(tmp_path: Path) -> None:
         assert del_resp.status_code == 200
         remaining = client.get("/api/alerts/maintenance", headers=headers).json()
         assert remaining == []
+
+
+def test_status_thresholds_config_hot_reload(tmp_path: Path) -> None:
+    """验证 status_thresholds 默认值（70/80/85/90）、config.yaml 热重载即时重算与参数校验。"""
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text("collector:\n  mode: real\n", encoding="utf-8")
+
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path / 'thresholds.db'}",
+        config_path=str(cfg_file),
+        jwt_secret="test-secret-thresholds-32-chars!!",
+        admin_username="admin",
+        admin_password="test-password",
+        agent_token="test-agent-token",
+        collector_mode="real",
+    )
+    app = create_app(settings=settings, enable_scheduler=False)
+
+    with TestClient(app) as client:
+        # 1. 默认阈值应为开源默认值 CPU 70/85、Mem & Disk 80/90
+        health_default = client.get("/api/health").json()["status_thresholds"]
+        assert health_default == {
+            "infra_cpu_warning": 70.0,
+            "infra_cpu_critical": 85.0,
+            "infra_mem_warning": 80.0,
+            "infra_mem_critical": 90.0,
+            "infra_disk_warning": 80.0,
+            "infra_disk_critical": 90.0,
+        }
+
+        token = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password"},
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 2. 上报一台内存 84% 的主机：默认阈值下应为 warning
+        push = client.post(
+            "/api/ingest",
+            headers={"Authorization": "Bearer test-agent-token"},
+            json={
+                "asset_key": "node-mem-84",
+                "env": "prod",
+                "category": "infra",
+                "asset_type": "host",
+                "name": "node-mem-84",
+                "target": "10.0.0.84",
+                "metrics": [
+                    {"name": "infra.node.up", "value": 1.0},
+                    {"name": "infra.cpu.usage_pct", "value": 15.0, "unit": "%"},
+                    {"name": "infra.mem.usage_pct", "value": 84.0, "unit": "%"},
+                    {"name": "infra.disk.usage_pct", "value": 82.0, "unit": "%"},
+                ],
+            },
+        )
+        assert push.status_code == 200
+        assets = client.get("/api/assets?env=prod", headers=headers).json()
+        assert assets[0]["status"] == "warning"
+
+        # 3. 修改 config.yaml 将 CPU/内存/磁盘全部调为 90% 并热重载 -> 现有主机立刻转为 healthy
+        cfg_file.write_text(
+            """
+collector:
+  mode: real
+status_thresholds:
+  infra_cpu_warning: 90
+  infra_cpu_critical: 90
+  infra_mem_warning: 90
+  infra_mem_critical: 90
+  infra_disk_warning: 90
+  infra_disk_critical: 90
+""",
+            encoding="utf-8",
+        )
+        reload_resp = client.post("/api/system/reload", headers=headers)
+        assert reload_resp.status_code == 200
+        assert reload_resp.json()["status_thresholds"]["infra_mem_warning"] == 90.0
+        assert client.get("/api/health").json()["status_thresholds"]["infra_cpu_critical"] == 90.0
+        assets_after = client.get("/api/assets?env=prod", headers=headers).json()
+        assert assets_after[0]["status"] == "healthy"
+
+        # 4. 非法阈值（warning > critical）应拒绝并返回 400
+        cfg_file.write_text(
+            """
+status_thresholds:
+  infra_cpu_warning: 95
+  infra_cpu_critical: 85
+""",
+            encoding="utf-8",
+        )
+        bad_resp = client.post("/api/system/reload", headers=headers)
+        assert bad_resp.status_code == 400
+
+        # 5. 移除 status_thresholds 后热重载应恢复默认 70/80/85/90，且主机重新回到 warning
+        cfg_file.write_text("collector:\n  mode: real\n", encoding="utf-8")
+        reset_resp = client.post("/api/system/reload", headers=headers)
+        assert reset_resp.status_code == 200
+        assert reset_resp.json()["status_thresholds"]["infra_cpu_warning"] == 70.0
+        assert reset_resp.json()["status_thresholds"]["infra_cpu_critical"] == 85.0
+        assets_reset = client.get("/api/assets?env=prod", headers=headers).json()
+        assert assets_reset[0]["status"] == "warning"

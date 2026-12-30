@@ -4,6 +4,24 @@ export interface UserInfo {
   display_name: string;
 }
 
+export interface StatusThresholds {
+  infra_cpu_warning: number;
+  infra_cpu_critical: number;
+  infra_mem_warning: number;
+  infra_mem_critical: number;
+  infra_disk_warning: number;
+  infra_disk_critical: number;
+}
+
+export const DEFAULT_STATUS_THRESHOLDS: StatusThresholds = {
+  infra_cpu_warning: 70,
+  infra_cpu_critical: 85,
+  infra_mem_warning: 80,
+  infra_mem_critical: 90,
+  infra_disk_warning: 80,
+  infra_disk_critical: 90,
+};
+
 export interface EnvironmentItem {
   id: number;
   code: string;
@@ -225,12 +243,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ status: string; app: string; collector_mode: string }>("/api/health"),
+  health: () =>
+    request<{
+      status: string;
+      app: string;
+      collector_mode: string;
+      status_thresholds?: StatusThresholds;
+    }>("/api/health"),
   reloadConfig: () =>
     request<{
       status: string;
       config_path: string;
       stats: { environments: number; assets: number; rules: number };
+      status_thresholds?: StatusThresholds;
     }>("/api/system/reload", { method: "POST" }),
   login: (username: string, password: string) =>
     request<{ access_token: string; user: UserInfo }>("/api/auth/login", {

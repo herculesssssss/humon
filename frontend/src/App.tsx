@@ -22,11 +22,13 @@ import {
 import {
   api,
   AssetItem,
+  DEFAULT_STATUS_THRESHOLDS,
   EnvironmentItem,
   getStoredToken,
   onUnauthorized,
   OverviewResponse,
   setStoredToken,
+  StatusThresholds,
   UserInfo,
 } from "./api/client";
 import { AgentGuideModal } from "./components/AgentGuideModal";
@@ -72,6 +74,9 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [collectorMode, setCollectorMode] = useState("mock");
+  const [statusThresholds, setStatusThresholds] = useState<StatusThresholds>(
+    DEFAULT_STATUS_THRESHOLDS
+  );
 
   const initialUrl = readUrlState();
   const [tab, setTab] = useState<NavTab>(initialUrl.tab);
@@ -160,7 +165,12 @@ export const App: React.FC = () => {
     onUnauthorized(() => setUser(null));
     api
       .health()
-      .then((h) => setCollectorMode(h.collector_mode))
+      .then((h) => {
+        setCollectorMode(h.collector_mode);
+        if (h.status_thresholds) {
+          setStatusThresholds(h.status_thresholds);
+        }
+      })
       .catch(() => {});
 
     if (!getStoredToken()) {
@@ -263,6 +273,9 @@ export const App: React.FC = () => {
     setReloadingCfg(true);
     try {
       const res = await api.reloadConfig();
+      if (res.status_thresholds) {
+        setStatusThresholds(res.status_thresholds);
+      }
       setReloadMsg({
         ok: true,
         text: `${t("topbar.reloadOk")} (${res.stats.assets} assets / ${res.stats.rules} rules)`,
@@ -704,6 +717,7 @@ export const App: React.FC = () => {
               <OverviewPage
                 data={overview}
                 timeRange={timeRange}
+                statusThresholds={statusThresholds}
                 activeLabel={labelFilter}
                 onToggleLabel={handleToggleLabel}
                 onSelectAsset={(id) => setSelectedAssetId(id)}
@@ -714,6 +728,7 @@ export const App: React.FC = () => {
               <AssetsPage
                 category={tab}
                 assets={assets}
+                statusThresholds={statusThresholds}
                 activeLabel={labelFilter}
                 onToggleLabel={handleToggleLabel}
                 onSelectAsset={(id) => setSelectedAssetId(id)}
@@ -735,6 +750,7 @@ export const App: React.FC = () => {
         assetId={selectedAssetId}
         timeRange={timeRange}
         collectorMode={collectorMode}
+        statusThresholds={statusThresholds}
         activeLabel={labelFilter}
         onToggleLabel={handleToggleLabel}
         onClose={() => setSelectedAssetId(null)}

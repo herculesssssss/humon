@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, Search } from "lucide-react";
-import { AssetItem } from "../api/client";
+import { AssetItem, StatusThresholds } from "../api/client";
 import { MiniBar, StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n/I18nContext";
 import { formatRelativeHeartbeat, parseDiskPartitions } from "../utils/metricsMeta";
@@ -8,6 +8,7 @@ import { formatRelativeHeartbeat, parseDiskPartitions } from "../utils/metricsMe
 interface AssetsPageProps {
   category: "infra" | "db" | "service";
   assets: AssetItem[];
+  statusThresholds: StatusThresholds;
   activeLabel: string;
   onToggleLabel: (label: string) => void;
   onSelectAsset: (assetId: number) => void;
@@ -45,6 +46,7 @@ function fmtNum(val?: number, suffix = ""): string {
 export const AssetsPage: React.FC<AssetsPageProps> = ({
   category,
   assets,
+  statusThresholds,
   activeLabel,
   onToggleLabel,
   onSelectAsset,
@@ -319,13 +321,25 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                         return (
                           <>
                             <td className="px-2.5 py-3">
-                              <MiniBar value={a.metrics["infra.cpu.usage_pct"]?.value} />
+                              <MiniBar
+                                value={a.metrics["infra.cpu.usage_pct"]?.value}
+                                warn={statusThresholds.infra_cpu_warning}
+                                crit={statusThresholds.infra_cpu_critical}
+                              />
                             </td>
                             <td className="px-2.5 py-3">
-                              <MiniBar value={a.metrics["infra.mem.usage_pct"]?.value} />
+                              <MiniBar
+                                value={a.metrics["infra.mem.usage_pct"]?.value}
+                                warn={statusThresholds.infra_mem_warning}
+                                crit={statusThresholds.infra_mem_critical}
+                              />
                             </td>
                             <td className="px-2.5 py-3" title={diskTitle}>
-                              <MiniBar value={a.metrics["infra.disk.usage_pct"]?.value} />
+                              <MiniBar
+                                value={a.metrics["infra.disk.usage_pct"]?.value}
+                                warn={statusThresholds.infra_disk_warning}
+                                crit={statusThresholds.infra_disk_critical}
+                              />
                               {partitions.length > 1 && hottest && (
                                 <div className="mt-0.5 truncate text-[11px] text-[#6b7280]">
                                   {hottest.role === "system" ? t("disk.system") : t("disk.data")}{" "}

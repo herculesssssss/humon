@@ -36,6 +36,59 @@ def _split_csv(value: str) -> List[str]:
 
 
 @dataclass
+class StatusThresholds:
+    """页面资产视觉状态阈值（仅影响健康徽标、进度条与参考线，不影响 alert_rules 告警）。"""
+
+    infra_cpu_warning: float = 70.0
+    infra_cpu_critical: float = 85.0
+    infra_mem_warning: float = 80.0
+    infra_mem_critical: float = 90.0
+    infra_disk_warning: float = 80.0
+    infra_disk_critical: float = 90.0
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "StatusThresholds":
+        defaults = cls()
+        if not isinstance(raw, dict):
+            return defaults
+
+        def _pct(key: str, default: float) -> float:
+            if key not in raw or raw[key] is None or raw[key] == "":
+                return default
+            val = float(raw[key])
+            if not (0.0 < val <= 100.0):
+                raise ValueError(f"status_thresholds.{key} must be within (0, 100], got {val}")
+            return val
+
+        cpu_w = _pct("infra_cpu_warning", defaults.infra_cpu_warning)
+        cpu_c = _pct("infra_cpu_critical", defaults.infra_cpu_critical)
+        mem_w = _pct("infra_mem_warning", defaults.infra_mem_warning)
+        mem_c = _pct("infra_mem_critical", defaults.infra_mem_critical)
+        disk_w = _pct("infra_disk_warning", defaults.infra_disk_warning)
+        disk_c = _pct("infra_disk_critical", defaults.infra_disk_critical)
+        if cpu_w > cpu_c or mem_w > mem_c or disk_w > disk_c:
+            raise ValueError("status_thresholds warning value cannot exceed critical value")
+        return cls(
+            infra_cpu_warning=cpu_w,
+            infra_cpu_critical=cpu_c,
+            infra_mem_warning=mem_w,
+            infra_mem_critical=mem_c,
+            infra_disk_warning=disk_w,
+            infra_disk_critical=disk_c,
+        )
+
+    def to_dict(self) -> Dict[str, float]:
+        return {
+            "infra_cpu_warning": self.infra_cpu_warning,
+            "infra_cpu_critical": self.infra_cpu_critical,
+            "infra_mem_warning": self.infra_mem_warning,
+            "infra_mem_critical": self.infra_mem_critical,
+            "infra_disk_warning": self.infra_disk_warning,
+            "infra_disk_critical": self.infra_disk_critical,
+        }
+
+
+@dataclass
 class Settings:
     """服务端运行时配置，支持环境变量与可选 config.yaml 覆盖。"""
 
@@ -64,6 +117,7 @@ class Settings:
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
     static_dir: str = ""
+    status_thresholds: StatusThresholds = field(default_factory=StatusThresholds)
     _explicit_env: set[str] = field(default_factory=set, repr=False)
 
     @classmethod
@@ -180,6 +234,9 @@ class Settings:
                 vm_val = str(storage_cfg["vm_url"]).strip().rstrip("/")
                 if vm_val:
                     self.vm_url = vm_val
+
+        # 未配置时恢复开源默认值（CPU 70/85，内存与磁盘 80/90）
+        self.status_thresholds = StatusThresholds.from_dict(yaml_data.get("status_thresholds"))
 
 
 def load_yaml_config(config_path: str) -> Dict[str, Any]:

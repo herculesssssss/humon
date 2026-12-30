@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 import yaml
 
 from app.auth import get_current_user, get_db, hash_password
-from app.collectors.mock import MockCollector
+from app.collectors.mock import MockCollector, derive_asset_status, set_status_thresholds
 from app.collectors.mysql import MySQLCollector, MySQLExporterCollector
 from app.collectors.node_exporter import NodeExporterCollector
 from app.collectors.probe import ProbeCollector, SpringActuatorCollector
@@ -26,7 +26,7 @@ from app.collectors.redis_collector import RedisCollector
 from app.config import Settings, load_yaml_config
 from app.db import Base, create_db_engine, create_session_factory, run_sqlite_maintenance
 from app.migrations import run_schema_migrations
-from app.models import AlertEvent, AlertRule, MaintenanceWindow, User, utcnow
+from app.models import AlertEvent, AlertRule, Asset, AssetLatestMetric, MaintenanceWindow, User, utcnow
 from app.routers import alerts as alerts_router
 from app.routers import auth as auth_router
 from app.routers import dashboard as dashboard_router
@@ -152,6 +152,32 @@ def create_app(
     cfg = settings or Settings.from_env()
     yaml_data = load_yaml_config(cfg.config_path)
     cfg.apply_yaml_overrides(yaml_data)
+    set_status_thresholds(cfg.status_thresholds)
+
+    def _recompute_infra_statuses(db: Session) -> None:
+        infra_assets = db.query(Asset).filter(Asset.category == "infra", Asset.status != "down").all()
+        if not infra_assets:
+            return
+        ids = [a.id for a in infra_assets]
+        snaps = (
+            db.query(AssetLatestMetric)
+            .filter(AssetLatestMetric.asset_id.in_(ids))
+            .all()
+        )
+        by_asset: Dict[int, Dict[str, float]] = {}
+        for row in snaps:
+            by_asset.setdefault(row.asset_id, {})[row.metric_name] = row.value
+        changed = False
+        for asset in infra_assets:
+            vals = by_asset.get(asset.id)
+            if not vals:
+                continue
+            new_status = derive_asset_status("infra", vals, cfg.status_thresholds)
+            if asset.status != new_status:
+                asset.status = new_status
+                changed = True
+        if changed:
+            db.commit()
 
     engine = create_db_engine(cfg.database_url)
     Base.metadata.create_all(bind=engine)
@@ -196,6 +222,7 @@ def create_app(
         generated_pwd = ensure_admin_user(db, cfg)
         backfill_latest_metrics_if_empty(db)
         sync_declarative_config(db, yaml_data)
+        _recompute_infra_statuses(db)
         if cfg.collector_mode in ("mock", "hybrid"):
             ensure_default_rules(db)
             mock_collector.seed_history(db, metric_store, minutes=30)
@@ -353,6 +380,7 @@ def create_app(
             "app": cfg.app_name,
             "collector_mode": cfg.collector_mode,
             "timezone": cfg.timezone,
+            "status_thresholds": cfg.status_thresholds.to_dict(),
             "db": {"ok": db_ok, **({"error": db_error} if db_error else {})},
             "metric_store": store_health,
             "scheduler": {
@@ -386,11 +414,13 @@ def create_app(
         with reload_lock:
             try:
                 cfg.apply_yaml_overrides(fresh_yaml)
+                set_status_thresholds(cfg.status_thresholds)
                 if hasattr(notifier, "set_timezone"):
                     notifier.set_timezone(cfg.timezone)
                 if hasattr(alert_engine, "set_default_group_window"):
                     alert_engine.set_default_group_window(cfg.group_window_seconds)
                 stats = sync_declarative_config(db, fresh_yaml)
+                _recompute_infra_statuses(db)
                 mysql_collector.reload_from_yaml(fresh_yaml)
                 mysqld_exporter_collector.reload_from_yaml(fresh_yaml)
                 redis_collector.reload_from_yaml(fresh_yaml)
@@ -407,6 +437,7 @@ def create_app(
             "status": "reloaded",
             "config_path": cfg.config_path,
             "stats": stats,
+            "status_thresholds": cfg.status_thresholds.to_dict(),
         }
 
     app.include_router(auth_router.router)

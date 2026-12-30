@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { AlertTriangle, ArrowUpRight, ChevronRight, Database, Globe, Server } from "lucide-react";
-import { api, AssetItem, OverviewResponse } from "../api/client";
+import { api, AssetItem, OverviewResponse, StatusThresholds } from "../api/client";
 import { Select } from "../components/Select";
 import { MiniBar, StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n/I18nContext";
@@ -24,6 +24,7 @@ import {
 interface OverviewPageProps {
   data: OverviewResponse | null;
   timeRange: string;
+  statusThresholds: StatusThresholds;
   activeLabel: string;
   onToggleLabel: (label: string) => void;
   onSelectAsset: (assetId: number) => void;
@@ -62,6 +63,7 @@ const CHART_TOOLTIP_STYLE: React.CSSProperties = {
 export const OverviewPage: React.FC<OverviewPageProps> = ({
   data,
   timeRange,
+  statusThresholds,
   activeLabel,
   onToggleLabel,
   onSelectAsset,
@@ -220,7 +222,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   const renderPrimaryMetric = (asset: AssetItem) => {
     if (asset.category === "infra") {
-      return <MiniBar value={asset.metrics["infra.cpu.usage_pct"]?.value} />;
+      return (
+        <MiniBar
+          value={asset.metrics["infra.cpu.usage_pct"]?.value}
+          warn={statusThresholds.infra_cpu_warning}
+          crit={statusThresholds.infra_cpu_critical}
+        />
+      );
     }
     if (asset.category === "db") {
       return <MiniBar value={asset.metrics["db.connections.usage_pct"]?.value} />;
@@ -276,12 +284,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <MetricCell
           label={t("overview.kpi.avgCpu")}
           value={`${data.avg_cpu_pct.toFixed(1)}%`}
-          tone={data.avg_cpu_pct >= 80 ? "danger" : undefined}
+          tone={
+            data.avg_cpu_pct >= statusThresholds.infra_cpu_critical
+              ? "danger"
+              : data.avg_cpu_pct >= statusThresholds.infra_cpu_warning
+                ? "warn"
+                : undefined
+          }
         />
         <MetricCell
           label={t("overview.kpi.avgMem")}
           value={`${data.avg_mem_pct.toFixed(1)}%`}
-          tone={data.avg_mem_pct >= 85 ? "warn" : undefined}
+          tone={
+            data.avg_mem_pct >= statusThresholds.infra_mem_critical
+              ? "danger"
+              : data.avg_mem_pct >= statusThresholds.infra_mem_warning
+                ? "warn"
+                : undefined
+          }
         />
         <MetricCell
           label={t("overview.kpi.p95")}
@@ -375,7 +395,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   onClick={() => toggleSeries("mem")}
                 />
                 <span className="flex items-center gap-1.5 text-[#6b7280]">
-                  <span className="h-px w-3 border-t border-dashed border-[#ef4444]" /> 85%
+                  <span className="h-px w-3 border-t border-dashed border-[#ef4444]" />{" "}
+                  {statusThresholds.infra_cpu_critical}%
                 </span>
               </div>
             </div>
@@ -435,7 +456,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   tickLine={false}
                   axisLine={false}
                 />
-                <ReferenceLine y={85} stroke="#fca5a5" strokeDasharray="3 3" />
+                <ReferenceLine
+                  y={statusThresholds.infra_cpu_critical}
+                  stroke="#fca5a5"
+                  strokeDasharray="3 3"
+                />
                 <Tooltip
                   isAnimationActive={false}
                   cursor={{ stroke: "#a3a3a3", strokeWidth: 1, strokeDasharray: "3 3" }}

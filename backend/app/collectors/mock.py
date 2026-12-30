@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.collectors.base import AssetSpec, MetricPoint
+from app.config import StatusThresholds
 from app.models import Asset, Environment, LogEntry, utcnow
 from app.services.logs import prune_asset_logs_ring
 from app.store.base import MetricRecord, MetricStore
@@ -514,24 +515,38 @@ class MockCollector:
         return written
 
 
-def derive_asset_status(category: str, metrics: Dict[str, float]) -> str:
+_active_status_thresholds: StatusThresholds = StatusThresholds()
+
+
+def set_status_thresholds(thresholds: StatusThresholds) -> None:
+    """更新当前进程生效的页面资产视觉状态阈值（支持 config.yaml 热重载）。"""
+    global _active_status_thresholds
+    _active_status_thresholds = thresholds
+
+
+def derive_asset_status(
+    category: str,
+    metrics: Dict[str, float],
+    thresholds: Optional[StatusThresholds] = None,
+) -> str:
     """根据标准黄金信号快速推导资产健康状态。"""
+    t = thresholds or _active_status_thresholds
     if category == "infra":
         if metrics.get("infra.node.up", 1.0) <= 0:
             return "down"
         if (
-            metrics.get("infra.cpu.usage_pct", 0.0) >= 85.0
-            or metrics.get("infra.mem.usage_pct", 0.0) >= 90.0
-            or metrics.get("infra.disk.usage_pct", 0.0) >= 90.0
-            or metrics.get("infra.disk.inode_pct", 0.0) >= 90.0
+            metrics.get("infra.cpu.usage_pct", 0.0) >= t.infra_cpu_critical
+            or metrics.get("infra.mem.usage_pct", 0.0) >= t.infra_mem_critical
+            or metrics.get("infra.disk.usage_pct", 0.0) >= t.infra_disk_critical
+            or metrics.get("infra.disk.inode_pct", 0.0) >= t.infra_disk_critical
             or ("infra.proc.up" in metrics and metrics["infra.proc.up"] < 1.0)
         ):
             return "critical"
         if (
-            metrics.get("infra.cpu.usage_pct", 0.0) >= 70.0
-            or metrics.get("infra.mem.usage_pct", 0.0) >= 80.0
-            or metrics.get("infra.disk.usage_pct", 0.0) >= 80.0
-            or metrics.get("infra.disk.inode_pct", 0.0) >= 80.0
+            metrics.get("infra.cpu.usage_pct", 0.0) >= t.infra_cpu_warning
+            or metrics.get("infra.mem.usage_pct", 0.0) >= t.infra_mem_warning
+            or metrics.get("infra.disk.usage_pct", 0.0) >= t.infra_disk_warning
+            or metrics.get("infra.disk.inode_pct", 0.0) >= t.infra_disk_warning
             or metrics.get("infra.disk.io_util_pct", 0.0) >= 90.0
         ):
             return "warning"
