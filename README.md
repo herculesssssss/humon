@@ -127,8 +127,8 @@ git clone https://github.com/herculesssssss/humon.git
 cd humon
 
 cp .env.example .env
-# 编辑 .env：务必配置随机的 HUMON_JWT_SECRET 与 HUMON_AGENT_TOKEN
-# 生产接入真实目标时，复制 config.example.yaml 为 config.yaml 并在 docker-compose.yml 中取消挂载注释
+# 编辑 .env，配置随机的 HUMON_JWT_SECRET 与 HUMON_AGENT_TOKEN
+# 接入真实目标：复制 config.example.yaml 为 config.yaml 并开启挂载
 docker compose up -d --build
 ```
 
@@ -285,7 +285,7 @@ assets:
 ## 测试验证
 
 ```bash
-# 后端全量测试（覆盖采集器、MySQL/Redis/拨测/JVM、日志环形存储、告警引擎与维护窗口）
+# 后端全量测试（采集器、MySQL/Redis/拨测、日志留存、告警与维护窗口）
 PYTHONPATH=backend backend/.venv/bin/pytest -v backend/tests
 
 # Go Agent 单元测试（覆盖多盘自动发现、关键进程监控与 Java 多行日志轮转）
