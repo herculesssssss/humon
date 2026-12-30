@@ -51,28 +51,37 @@
 
 ## 界面预览
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/infra-disks.png" alt="Infrastructure & Multi-Disk" />
-      <p align="center"><sub><strong>基础设施 & 多盘分区明细</strong> — 自动区分系统盘与数据盘容量、Inode 与磁盘 IO</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/databases.png" alt="Databases & MySQL Metrics" />
-      <p align="center"><sub><strong>数据库与中间件</strong> — 统一实例表、缓存命中率、MySQL 主从状态与行锁/死锁趋势</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/service-logs.png" alt="Java Service Logs & Stack Traces" />
-      <p align="center"><sub><strong>应用服务日志终端</strong> — 全量级别筛选、关键词检索、Java 多行堆栈折叠展开与一键复制</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/alerts.png" alt="Alert Center & Maintenance Windows" />
-      <p align="center"><sub><strong>告警中心与维护窗口</strong> — 阈值规则、发版定时静默窗口与企微 / 钉钉 / 飞书 / Webhook</sub></p>
-    </td>
-  </tr>
-</table>
+> 所有界面截图均以 2× Retina 高清分辨率（`2880×1800`）原尺寸导出，建议直接浏览全宽预览或点击放大查看细节。
+
+<details open>
+  <summary><strong>基础设施 & 多盘分区明细</strong> — 自动区分系统盘（<code>/</code>）与数据盘（<code>/data</code>）容量、Inode 与磁盘 IO</summary>
+  <br />
+  <img src="docs/screenshots/infra-disks.png" alt="Infrastructure & Multi-Disk" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>数据库与中间件</strong> — 统一实例列表、缓存命中率、MySQL 主从复制状态与行锁/死锁趋势</summary>
+  <br />
+  <img src="docs/screenshots/databases.png" alt="Databases & MySQL Metrics" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>应用服务日志终端</strong> — 全量级别筛选、关键词检索、Java 多行异常堆栈折叠展开与一键复制</summary>
+  <br />
+  <img src="docs/screenshots/service-logs.png" alt="Java Service Logs & Stack Traces" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>告警中心与维护窗口</strong> — Label Selector 阈值规则、发版定时静默与企微 / 钉钉 / 飞书 / Webhook 通知</summary>
+  <br />
+  <img src="docs/screenshots/alerts.png" alt="Alert Center & Maintenance Windows" width="100%" />
+</details>
 
 ---
 

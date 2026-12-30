@@ -39,28 +39,37 @@
 
 ## Interface Showcase
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/infra-disks.png" alt="Infrastructure & Multi-Disk" />
-      <p align="center"><sub><strong>Infrastructure & Multi-Disk</strong> — Auto-discovered system & data mounts, Inode %, Disk IO, and watched processes</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/databases.png" alt="Databases & MySQL Metrics" />
-      <p align="center"><sub><strong>Databases & Middleware</strong> — Unified fleet table, cache hit ratio, MySQL replication & InnoDB lock waits</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/service-logs.png" alt="Java Service Logs & Stack Traces" />
-      <p align="center"><sub><strong>Service Logs Terminal</strong> — Full-level filters, keyword search, collapsible Java multi-line stack traces</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/alerts.png" alt="Alert Center & Maintenance Windows" />
-      <p align="center"><sub><strong>Alert Center & Maintenance Windows</strong> — Label-selector rules, deployment silences, WeCom / DingTalk / Feishu / Webhook</sub></p>
-    </td>
-  </tr>
-</table>
+> All UI screenshots are captured at native 2× Retina resolution (`2880×1800`) and rendered full-width for sharp legibility.
+
+<details open>
+  <summary><strong>Infrastructure & Multi-Disk</strong> — Auto-discovered system (<code>/</code>) & data (<code>/data</code>) mounts, Inode %, Disk IO, and watched processes</summary>
+  <br />
+  <img src="docs/screenshots/infra-disks.png" alt="Infrastructure & Multi-Disk" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>Databases & Middleware</strong> — Unified fleet table, cache hit ratio, MySQL replication health & InnoDB lock waits</summary>
+  <br />
+  <img src="docs/screenshots/databases.png" alt="Databases & MySQL Metrics" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>Service Logs Terminal</strong> — Full-level filters, keyword search, collapsible Java multi-line stack traces & one-click copy</summary>
+  <br />
+  <img src="docs/screenshots/service-logs.png" alt="Java Service Logs & Stack Traces" width="100%" />
+</details>
+
+<br />
+
+<details open>
+  <summary><strong>Alert Center & Maintenance Windows</strong> — Label-selector rules, deployment silences, WeCom / DingTalk / Feishu / Webhook</summary>
+  <br />
+  <img src="docs/screenshots/alerts.png" alt="Alert Center & Maintenance Windows" width="100%" />
+</details>
 
 ---
 
