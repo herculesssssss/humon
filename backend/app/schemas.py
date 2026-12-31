@@ -84,13 +84,40 @@ class IngestResponse(BaseModel):
     accepted_metrics: int
 
 
+_LOG_TRUNCATE_SUFFIX = " ... [truncated]"
+_STACK_TRUNCATE_SUFFIX = "\n... [truncated]"
+
+
+def _truncate_str(value: Any, max_len: int, suffix: str = "") -> Any:
+    if not isinstance(value, str) or len(value) <= max_len:
+        return value
+    if suffix and max_len > len(suffix):
+        return value[: max_len - len(suffix)] + suffix
+    return value[:max_len]
+
+
 class LogEntryIn(BaseModel):
     timestamp: Optional[dt.datetime] = None
     level: str = Field("INFO", max_length=16)
-    logger: str = Field("", max_length=128)
-    source: str = Field("", max_length=128)
-    message: str = Field(..., min_length=1, max_length=8192)
-    stack_trace: str = Field("", max_length=32768)
+    logger: str = ""
+    source: str = ""
+    message: str = Field(..., min_length=1)
+    stack_trace: str = ""
+
+    @field_validator("logger", "source", mode="before")
+    @classmethod
+    def _truncate_meta(cls, v: Any) -> Any:
+        return _truncate_str(v, 128)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _truncate_message(cls, v: Any) -> Any:
+        return _truncate_str(v, 4000, _LOG_TRUNCATE_SUFFIX)
+
+    @field_validator("stack_trace", mode="before")
+    @classmethod
+    def _truncate_stack(cls, v: Any) -> Any:
+        return _truncate_str(v, 16000, _STACK_TRUNCATE_SUFFIX)
 
 
 class LogIngestPayload(BaseModel):

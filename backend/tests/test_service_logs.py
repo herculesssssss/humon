@@ -120,3 +120,41 @@ def test_service_logs_ingest_query_stack_and_ring_buffer(tmp_path: Path) -> None
         assert after["total"] == 100
         # 最新的第 119 条保留，最早的旧日志已被环形清理
         assert after["entries"][0]["message"] == "heartbeat log #119"
+
+        # 6. 验证超长单行报文（>8192 字符）与超长堆栈自动安全截断，不再返回 422 丢弃整批日志
+        oversized_msg = "BIG_JSON=" + ("x" * 15000)
+        oversized_stack = "java.lang.RuntimeException: boom\n" + ("  at com.demo.Svc.run(Svc.java:10)\n" * 1200)
+        oversized_logger = "com.example." + ("deep." * 40) + "Service"
+        long_resp = client.post(
+            "/api/ingest/logs",
+            headers={"Authorization": "Bearer log-agent-token"},
+            json={
+                "asset_key": "java-order-svc",
+                "env": "prod",
+                "entries": [
+                    {
+                        "level": "INFO",
+                        "logger": oversized_logger,
+                        "source": "app.log",
+                        "message": oversized_msg,
+                        "stack_trace": oversized_stack,
+                    },
+                    {
+                        "level": "WARN",
+                        "source": "app.log",
+                        "message": "companion normal log in same batch",
+                    },
+                ],
+            },
+        )
+        assert long_resp.status_code == 200
+        assert long_resp.json()["accepted_logs"] == 2
+        latest = client.get(f"/api/assets/{asset_id}/logs?range=all&limit=5", headers=headers).json()
+        msgs = {e["message"]: e for e in latest["entries"]}
+        assert "companion normal log in same batch" in msgs
+        truncated = [e for e in latest["entries"] if e["message"].startswith("BIG_JSON=")][0]
+        assert len(truncated["message"]) <= 4000
+        assert truncated["message"].endswith("... [truncated]")
+        assert len(truncated["stack_trace"]) <= 16000
+        assert truncated["stack_trace"].endswith("... [truncated]")
+        assert len(truncated["logger"]) <= 128
