@@ -106,6 +106,53 @@ export interface AssetLogsResponse {
   total: number;
   counts: Record<"ERROR" | "WARN" | "INFO" | "DEBUG", number>;
   entries: LogEntryItem[];
+  remote_search_ready?: boolean;
+}
+
+export interface FullLogSearchRequest {
+  date?: string;
+  start_time?: string;
+  end_time?: string;
+  level?: string;
+  keyword?: string;
+  is_regex?: boolean;
+  case_sensitive?: boolean;
+  context_lines?: number;
+  limit?: number;
+  max_seconds?: number;
+  start_offset?: number;
+  scan_end_offset?: number;
+}
+
+export interface FullLogSearchMatch {
+  logged_at: string;
+  level: "ERROR" | "WARN" | "INFO" | "DEBUG";
+  logger: string;
+  source: string;
+  message: string;
+  stack_trace: string;
+  stack_lines: number;
+  byte_offset: number;
+  context_before?: string[];
+  context_after?: string[];
+}
+
+export interface FullLogSearchResponse {
+  execution_mode: "agent_file" | "mock";
+  source_file: string;
+  file_size_bytes: number;
+  scan_start_offset: number;
+  scan_end_offset: number;
+  next_offset: number;
+  completed: boolean;
+  scanned_bytes: number;
+  seek_used: boolean;
+  duration_ms: number;
+  total_matched: number;
+  truncated: boolean;
+  truncated_reason: string;
+  command_preview: string;
+  entries: FullLogSearchMatch[];
 }
 
 export interface OverviewResponse {
@@ -313,6 +360,16 @@ export const api = {
     if (params.limit) qs.set("limit", String(params.limit));
     return request<AssetLogsResponse>(`/api/assets/${id}/logs?${qs.toString()}`);
   },
+  searchAssetFullLogs: (
+    id: number,
+    payload: FullLogSearchRequest,
+    signal?: AbortSignal
+  ) =>
+    request<FullLogSearchResponse>(`/api/assets/${id}/logs/search`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    }),
   simulateAnomaly: (payload: {
     asset_key: string;
     metric_name: string;

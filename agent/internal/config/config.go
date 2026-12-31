@@ -9,7 +9,7 @@ import (
 )
 
 // Version 为 Agent 版本号，可通过编译参数 -ldflags "-X ...Version=x.y.z" 覆盖。
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 // LogSourceSpec 定义单个本地服务日志文件采集源（asset_key -> file_path）。
 type LogSourceSpec struct {

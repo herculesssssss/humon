@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from typing import Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -141,3 +142,83 @@ class LogIngestResponse(BaseModel):
     asset_id: int
     asset_key: str
     accepted_logs: int
+
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIME_RE = re.compile(r"^\d{2}:\d{2}(?::\d{2})?$")
+
+
+class AgentTaskPollRequest(BaseModel):
+    agent_key: str = Field(..., min_length=1, max_length=128)
+    asset_keys: List[str] = Field(default_factory=list, max_length=200)
+    wait_seconds: int = Field(25, ge=1, le=30)
+    agent_version: str = Field("", max_length=32)
+
+
+class AgentTaskResultRequest(BaseModel):
+    agent_key: str = Field(..., min_length=1, max_length=128)
+    result: Dict[str, Any] = Field(default_factory=dict)
+
+
+class LogSearchRequest(BaseModel):
+    date: str = Field("", max_length=16)
+    start_time: str = Field("", max_length=16)
+    end_time: str = Field("", max_length=16)
+    level: str = Field("all", max_length=16)
+    keyword: str = Field("", max_length=200)
+    is_regex: bool = False
+    case_sensitive: bool = False
+    context_lines: int = Field(0, ge=0, le=20)
+    limit: int = Field(200, ge=1, le=500)
+    max_seconds: int = Field(15, ge=3, le=25)
+    start_offset: int = Field(0, ge=0)
+    scan_end_offset: int = Field(0, ge=0)
+
+    @field_validator("date")
+    @classmethod
+    def _validate_date(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            return ""
+        if not _DATE_RE.match(s):
+            raise ValueError("date must be YYYY-MM-DD")
+        dt.datetime.strptime(s, "%Y-%m-%d")
+        return s
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _validate_time(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            return ""
+        if not _TIME_RE.match(s):
+            raise ValueError("time must be HH:MM or HH:MM:SS")
+        fmt = "%H:%M:%S" if len(s) == 8 else "%H:%M"
+        dt.datetime.strptime(s, fmt)
+        return s
+
+    @field_validator("level")
+    @classmethod
+    def _validate_level(cls, v: str) -> str:
+        s = v.strip().upper()
+        if s in ("", "ALL"):
+            return "all"
+        if s not in ("ERROR", "WARN", "INFO", "DEBUG"):
+            raise ValueError("level must be all, ERROR, WARN, INFO, or DEBUG")
+        return s
+
+    @model_validator(mode="after")
+    def _ensure_criteria(self) -> "LogSearchRequest":
+        if not self.keyword.strip() and not self.date and self.level == "all":
+            raise ValueError("请至少填写关键字、日期或日志级别中的一项检索条件")
+        if self.is_regex and self.keyword.strip():
+            try:
+                re.compile(self.keyword.strip())
+            except re.error as exc:
+                raise ValueError(f"正则表达式无效: {exc}") from exc
+        if self.start_time and self.end_time:
+            s_norm = self.start_time + (":00" if len(self.start_time) == 5 else "")
+            e_norm = self.end_time + (":59" if len(self.end_time) == 5 else "")
+            if e_norm < s_norm:
+                raise ValueError("结束时间不能早于开始时间")
+        return self

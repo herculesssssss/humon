@@ -1,0 +1,176 @@
+package logtail
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSearchLogFileBinarySeekAndMultilineStack(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "arrangework-3.0.log")
+
+	var b strings.Builder
+	// 写入超过 300KB 的多天日志，触发二分定位分支
+	baseDay1 := time.Date(2026, 12, 29, 8, 0, 0, 0, time.Local)
+	for i := 0; i < 1500; i++ {
+		ts := baseDay1.Add(time.Duration(i) * 10 * time.Second).Format("2006-01-02 15:04:05.000")
+		b.WriteString(fmt.Sprintf("%s INFO  1001 --- [http-nio-9087] c.e.WorkController : routine heartbeat payload padding %04d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", ts, i))
+	}
+
+	// 目标日期 2026-12-30 的日志（含普通命中与 Java 异常堆栈）
+	b.WriteString("2026-12-30 13:59:58.100 INFO  1001 --- [http-nio-9087] c.e.OrderService : before window ORD-9999\n")
+	b.WriteString("2026-12-30 14:05:10.123 INFO  1001 --- [http-nio-9087] c.e.OrderService : context before line\n")
+	b.WriteString("2026-12-30 14:05:11.200 ERROR 1001 --- [http-nio-9087] c.e.OrderService : failed to submit order ORD-20261230-888\n")
+	b.WriteString("java.sql.SQLTransientConnectionException: HikariPool-7 - Connection is not available\n")
+	b.WriteString("\tat com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)\n")
+	b.WriteString("Caused by: java.net.SocketTimeoutException: Read timed out\n")
+	b.WriteString("2026-12-30 14:05:12.500 INFO  1001 --- [http-nio-9087] c.e.OrderService : context after line\n")
+	b.WriteString("2026-12-30 14:30:00.000 WARN  1001 --- [http-nio-9087] c.e.OrderService : retry order ORD-20261230-888 succeeded\n")
+
+	baseDay3 := time.Date(2026, 12, 31, 9, 0, 0, 0, time.Local)
+	for i := 0; i < 1500; i++ {
+		ts := baseDay3.Add(time.Duration(i) * 10 * time.Second).Format("2006-01-02 15:04:05.000")
+		b.WriteString(fmt.Sprintf("%s INFO  1001 --- [http-nio-9087] c.e.WorkController : day3 routine heartbeat payload padding %04d yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n", ts, i))
+	}
+
+	if err := os.WriteFile(logPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatalf("write test log: %v", err)
+	}
+
+	// 1. 按日期 + 时间段 + 关键字 + 上下文检索
+	res, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:         "2026-12-30",
+		StartTime:    "14:00",
+		EndTime:      "15:00",
+		Keyword:      "ord-20261230-888",
+		ContextLines: 1,
+		Limit:        50,
+	})
+	if err != nil {
+		t.Fatalf("SearchLogFile returned error: %v", err)
+	}
+	if !res.SeekUsed {
+		t.Fatalf("expected binary seek to be used on >128KB file")
+	}
+	if res.ScannedBytes >= res.FileSizeBytes {
+		t.Fatalf("expected binary seek to scan a slice (%d) smaller than whole file (%d)", res.ScannedBytes, res.FileSizeBytes)
+	}
+	if len(res.Entries) != 2 {
+		t.Fatalf("expected 2 matches, got %d (%+v)", len(res.Entries), res.Entries)
+	}
+	if res.Entries[0].Level != "ERROR" || res.Entries[0].StackLines != 3 {
+		t.Fatalf("expected ERROR with 3 stack lines, got level=%s stackLines=%d", res.Entries[0].Level, res.Entries[0].StackLines)
+	}
+	if len(res.Entries[0].ContextBefore) != 1 || !strings.Contains(res.Entries[0].ContextBefore[0], "context before line") {
+		t.Fatalf("unexpected context_before: %+v", res.Entries[0].ContextBefore)
+	}
+	if len(res.Entries[0].ContextAfter) != 1 || !strings.Contains(res.Entries[0].ContextAfter[0], "context after line") {
+		t.Fatalf("unexpected context_after: %+v", res.Entries[0].ContextAfter)
+	}
+
+	// 2. 搜索栈内关键字 + 仅 ERROR 级别
+	resStack, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-30",
+		Level:   "ERROR",
+		Keyword: "SocketTimeoutException",
+	})
+	if err != nil {
+		t.Fatalf("stack search error: %v", err)
+	}
+	if len(resStack.Entries) != 1 {
+		t.Fatalf("expected 1 match inside stack trace, got %d", len(resStack.Entries))
+	}
+
+	// 3. 查询完全不在文件时间范围内的日期，应 0 字节扫描直接返回
+	resEmpty, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-20",
+		Keyword: "heartbeat",
+	})
+	if err != nil {
+		t.Fatalf("out-of-range search error: %v", err)
+	}
+	if len(resEmpty.Entries) != 0 || resEmpty.ScannedBytes != 0 {
+		t.Fatalf("expected instant 0-byte empty result for out-of-range date, got len=%d scanned=%d", len(resEmpty.Entries), resEmpty.ScannedBytes)
+	}
+}
+
+func TestSearchLogFileRegexAndLimitTruncation(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "app.log")
+	var b strings.Builder
+	for i := 0; i < 30; i++ {
+		b.WriteString(fmt.Sprintf("2026-12-31 10:%02d:00.000 WARN  1 --- [main] App : order=ORD-%03d latency=950ms\n", i, i))
+	}
+	if err := os.WriteFile(logPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-31",
+		Keyword: `ORD-0(1[0-9]|20)`,
+		IsRegex: true,
+		Limit:   5,
+	})
+	if err != nil {
+		t.Fatalf("regex search failed: %v", err)
+	}
+	if len(res.Entries) != 5 || !res.Truncated || res.TruncatedReason != "limit_reached" {
+		t.Fatalf("expected 5 truncated entries, got len=%d truncated=%v reason=%s", len(res.Entries), res.Truncated, res.TruncatedReason)
+	}
+	if !strings.Contains(res.CommandPreview, "grep -iE") {
+		t.Fatalf("unexpected command preview: %s", res.CommandPreview)
+	}
+}
+
+func TestSearchLogFileResumableChunkedScan(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "huge.log")
+	var b strings.Builder
+	for i := 0; i < 40; i++ {
+		b.WriteString(fmt.Sprintf("2026-12-31 11:%02d:00.000 ERROR 1 --- [main] App : target-event-%02d\n", i, i))
+	}
+	content := b.String()
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟分两段接力续扫：第一段拿前 15 条，拿到 next_offset 后从精确行首继续扫完剩余 25 条
+	chunk1, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-31",
+		Keyword: "target-event-",
+		Limit:   15,
+	})
+	if err != nil {
+		t.Fatalf("chunk1 failed: %v", err)
+	}
+	if len(chunk1.Entries) != 15 || chunk1.Completed || chunk1.NextOffset <= 0 {
+		t.Fatalf("unexpected chunk1: len=%d completed=%v next=%d", len(chunk1.Entries), chunk1.Completed, chunk1.NextOffset)
+	}
+
+	chunk2, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:          "2026-12-31",
+		Keyword:       "target-event-",
+		Limit:         50,
+		StartOffset:   chunk1.NextOffset,
+		ScanEndOffset: chunk1.ScanEndOffset,
+	})
+	if err != nil {
+		t.Fatalf("chunk2 failed: %v", err)
+	}
+	if !chunk2.Completed {
+		t.Fatalf("expected chunk2 to complete, truncated=%v reason=%s", chunk2.Truncated, chunk2.TruncatedReason)
+	}
+
+	total := len(chunk1.Entries) + len(chunk2.Entries)
+	if total != 40 {
+		t.Fatalf("expected 40 total unique entries across chunks, got %d (%d + %d)", total, len(chunk1.Entries), len(chunk2.Entries))
+	}
+	if !strings.Contains(chunk2.Entries[0].Message, "target-event-15") {
+		t.Fatalf("expected chunk2 to resume seamlessly at target-event-15, got %q", chunk2.Entries[0].Message)
+	}
+}

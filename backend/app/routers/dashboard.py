@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set
@@ -10,6 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, get_db
 from app.models import AlertEvent, AlertRule, AlertState, Asset, Environment, User, utcnow
+from app.schemas import LogSearchRequest
+from app.services.agent_tasks import (
+    AgentBusyError,
+    AgentUnavailableError,
+    search_mock_logs_fallback,
+)
 from app.services.logs import query_asset_logs
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -327,6 +334,7 @@ def delete_asset(
 @router.get("/assets/{asset_id}/logs")
 def get_asset_logs(
     asset_id: int,
+    request: Request,
     level: Optional[str] = Query("all"),
     q_text: Optional[str] = Query(None, alias="q"),
     time_range: str = Query("1h", alias="range"),
@@ -340,7 +348,90 @@ def get_asset_logs(
     since: Optional[dt.datetime] = None
     if time_range != "all" and time_range in RANGE_SECONDS:
         since = utcnow() - dt.timedelta(seconds=RANGE_SECONDS[time_range])
-    return query_asset_logs(db, asset=asset, level=level, q_text=q_text, since=since, limit=limit)
+    data = query_asset_logs(db, asset=asset, level=level, q_text=q_text, since=since, limit=limit)
+    broker = getattr(request.app.state, "agent_task_broker", None)
+    data["remote_search_ready"] = bool(broker and broker.is_asset_searchable(asset.asset_key))
+    return data
+
+
+@router.post("/assets/{asset_id}/logs/search")
+async def search_asset_full_logs(
+    asset_id: int,
+    payload: LogSearchRequest,
+    request: Request,
+    _user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """向目标宿主机 humon-agent 下发结构化大日志文件全文检索任务并同步返回匹配结果。"""
+    asset = db.query(Asset).filter(Asset.id == asset_id).first()
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+
+    broker = request.app.state.agent_task_broker
+    settings = request.app.state.settings
+
+    if broker.is_asset_searchable(asset.asset_key):
+        task_payload = {
+            "asset_key": asset.asset_key,
+            "date": payload.date,
+            "start_time": payload.start_time,
+            "end_time": payload.end_time,
+            "level": payload.level,
+            "keyword": payload.keyword.strip(),
+            "is_regex": payload.is_regex,
+            "case_sensitive": payload.case_sensitive,
+            "context_lines": payload.context_lines,
+            "limit": payload.limit,
+            "max_seconds": payload.max_seconds,
+            "start_offset": payload.start_offset,
+            "scan_end_offset": payload.scan_end_offset,
+        }
+        try:
+            result = await broker.dispatch_and_wait(
+                asset_key=asset.asset_key,
+                task_type="log_search",
+                payload=task_payload,
+                timeout_seconds=float(payload.max_seconds + 8),
+            )
+        except AgentUnavailableError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except AgentBusyError as exc:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="远程日志检索超时，建议缩小时间段或精确关键字后重试",
+            ) from exc
+
+        if result.get("error"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(result["error"]),
+            )
+        result["execution_mode"] = "agent_file"
+        return result
+
+    # 演示模式下的模拟服务资产，降级在 SQLite 演示日志上执行同构检索以便本地体验
+    if settings.collector_mode in ("mock", "hybrid") and asset.collector_type == "mock":
+        return search_mock_logs_fallback(
+            db,
+            asset,
+            date=payload.date,
+            start_time=payload.start_time,
+            end_time=payload.end_time,
+            level=payload.level,
+            keyword=payload.keyword.strip(),
+            is_regex=payload.is_regex,
+            case_sensitive=payload.case_sensitive,
+            context_lines=payload.context_lines,
+            limit=payload.limit,
+            timezone_name=settings.timezone,
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="该服务所在节点暂未连接支持全文检索的 humon-agent（请升级宿主机 Agent 至 v0.3.0+ 并确认已配置 log 路径）",
+    )
 
 
 @router.get("/overview")

@@ -7,7 +7,14 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth import get_db, verify_agent_token
-from app.schemas import IngestPayload, IngestResponse, LogIngestPayload, LogIngestResponse
+from app.schemas import (
+    AgentTaskPollRequest,
+    AgentTaskResultRequest,
+    IngestPayload,
+    IngestResponse,
+    LogIngestPayload,
+    LogIngestResponse,
+)
 from app.services.ingest import ingest_agent_payload
 from app.services.logs import ingest_logs_payload
 
@@ -70,3 +77,35 @@ async def push_ingest_logs(
     payload = await _read_bounded_json(request, LogIngestPayload)
     max_logs = getattr(request.app.state.settings, "max_logs_per_asset", 5000)
     return ingest_logs_payload(db, payload, max_logs_per_asset=max_logs)
+
+
+@router.post("/agent/tasks/poll")
+async def poll_agent_tasks(
+    request: Request,
+    _token: str = Depends(verify_agent_token),
+) -> dict:
+    payload = await _read_bounded_json(request, AgentTaskPollRequest)
+    broker = request.app.state.agent_task_broker
+    task = await broker.poll(
+        agent_key=payload.agent_key,
+        asset_keys=payload.asset_keys,
+        wait_seconds=payload.wait_seconds,
+        agent_version=payload.agent_version,
+    )
+    return {"task": task}
+
+
+@router.post("/agent/tasks/{task_id}/result")
+async def submit_agent_task_result(
+    task_id: str,
+    request: Request,
+    _token: str = Depends(verify_agent_token),
+) -> dict:
+    payload = await _read_bounded_json(request, AgentTaskResultRequest)
+    broker = request.app.state.agent_task_broker
+    accepted = broker.submit_result(
+        task_id=task_id,
+        agent_key=payload.agent_key,
+        result=payload.result,
+    )
+    return {"accepted": accepted}

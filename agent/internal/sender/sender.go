@@ -40,6 +40,7 @@ type Client struct {
 	token            string
 	userAgent        string
 	httpClient       *http.Client
+	pollClient       *http.Client
 	maxRetries       int
 	baseDelay        time.Duration
 	maxQueuedMetrics int
@@ -48,6 +49,13 @@ type Client struct {
 	mu          sync.Mutex
 	metricQueue []queuedBatch
 	logQueue    []queuedBatch
+}
+
+// AgentTask 表示服务端通过长轮询下发给 Agent 的一次性按需任务（如日志全文检索）。
+type AgentTask struct {
+	TaskID   string          `json:"task_id"`
+	TaskType string          `json:"task_type"`
+	Payload  json.RawMessage `json:"payload"`
 }
 
 func NewClient(serverURL, token string) *Client {
@@ -107,6 +115,10 @@ func NewClientWithOptions(serverURL, token string, opts Options) (*Client, error
 			Timeout:   8 * time.Second,
 			Transport: transport,
 		},
+		pollClient: &http.Client{
+			Timeout:   35 * time.Second,
+			Transport: transport,
+		},
 		maxRetries:       maxRetries,
 		baseDelay:        baseDelay,
 		maxQueuedMetrics: maxMetrics,
@@ -127,6 +139,82 @@ func (c *Client) Push(ctx context.Context, payload collector.Payload) error {
 
 func (c *Client) PushLogs(ctx context.Context, payload any) error {
 	return c.pushWithQueue(ctx, c.serverURL+"/api/ingest/logs", payload, false)
+}
+
+// PollTask 向服务端发起反向长轮询，领取属于当前节点的一次性检索任务。
+func (c *Client) PollTask(ctx context.Context, agentKey string, assetKeys []string, waitSeconds int) (*AgentTask, error) {
+	if waitSeconds <= 0 {
+		waitSeconds = 25
+	}
+	reqPayload := map[string]any{
+		"agent_key":     agentKey,
+		"asset_keys":    assetKeys,
+		"wait_seconds":  waitSeconds,
+		"agent_version": config.Version,
+	}
+	body, err := json.Marshal(reqPayload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal poll request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.serverURL+"/api/agent/tasks/poll", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("build poll request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", c.userAgent)
+
+	resp, err := c.pollClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("poll returned %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var parsed struct {
+		Task *AgentTask `json:"task"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil, fmt.Errorf("decode poll response: %w", err)
+	}
+	return parsed.Task, nil
+}
+
+// SubmitTaskResult 将本地检索结果回传至 Humon 服务端。
+func (c *Client) SubmitTaskResult(ctx context.Context, taskID, agentKey string, result any) error {
+	body, err := json.Marshal(map[string]any{
+		"agent_key": agentKey,
+		"result":    result,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal task result: %w", err)
+	}
+	endpoint := fmt.Sprintf("%s/api/agent/tasks/%s/result", c.serverURL, taskID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build task result request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", c.userAgent)
+
+	resp, err := c.pollClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("submit task result returned %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
 }
 
 type nonRetryableError struct {

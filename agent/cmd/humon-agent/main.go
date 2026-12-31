@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"math/rand"
@@ -213,6 +214,10 @@ func main() {
 	if len(logTargets) > 0 && !cfg.Once {
 		go runLogTailers(ctx, cfg, logTargets, pushClient)
 	}
+	// 启动反向长轮询任务执行器，支持前端按需触发本机大日志文件全文检索（零入站端口、白名单路径校验）
+	if (len(logTargets) > 0 || cfg.ServicesFile != "") && !cfg.Once {
+		go runTaskWorker(ctx, cfg, target, catalog, pushClient)
+	}
 
 	if err := pushOnce(); err != nil {
 		log.Printf("[humon-agent] initial push failed (buffered for retry): %v", err)
@@ -338,5 +343,119 @@ func runLogTailers(ctx context.Context, cfg config.Config, targets []logTarget, 
 				saveAllOffsets()
 			}
 		}
+	}
+}
+
+func runTaskWorker(
+	ctx context.Context,
+	cfg config.Config,
+	hostTarget string,
+	catalog *serviceCatalog,
+	client *sender.Client,
+) {
+	// 单机最多允许 2 个并发大日志检索，避免影响宿主机 Java 业务磁盘 I/O
+	sem := make(chan struct{}, 2)
+	backoff := 2 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		targets := buildLogTargets(cfg, hostTarget, catalog.Current())
+		assetKeys := make([]string, 0, len(targets))
+		for _, t := range targets {
+			assetKeys = append(assetKeys, t.assetKey)
+		}
+		if len(assetKeys) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
+
+		task, err := client.PollTask(ctx, cfg.AssetKey, assetKeys, 25)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = 2 * time.Second
+		if task == nil {
+			continue
+		}
+
+		switch task.TaskType {
+		case "log_search":
+			select {
+			case sem <- struct{}{}:
+				go func(t sender.AgentTask) {
+					defer func() { <-sem }()
+					handleLogSearchTask(ctx, cfg, hostTarget, catalog, client, t)
+				}(*task)
+			default:
+				busyRes := logtail.SearchResult{
+					Entries: []logtail.SearchMatch{},
+					Error:   "当前主机已有 2 个并发日志检索任务，请稍后重试",
+				}
+				_ = client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, busyRes)
+			}
+		default:
+			_ = client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, map[string]any{
+				"error": fmt.Sprintf("unsupported task_type: %s", task.TaskType),
+			})
+		}
+	}
+}
+
+func handleLogSearchTask(
+	ctx context.Context,
+	cfg config.Config,
+	hostTarget string,
+	catalog *serviceCatalog,
+	client *sender.Client,
+	task sender.AgentTask,
+) {
+	var req logtail.SearchRequest
+	if err := json.Unmarshal(task.Payload, &req); err != nil {
+		_ = client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, logtail.SearchResult{
+			Entries: []logtail.SearchMatch{},
+			Error:   fmt.Sprintf("invalid search payload: %v", err),
+		})
+		return
+	}
+
+	// 严格按本机已配置日志白名单解析文件路径，拒绝任意路径读取
+	var filePath string
+	for _, tgt := range buildLogTargets(cfg, hostTarget, catalog.Current()) {
+		if tgt.assetKey == req.AssetKey {
+			filePath = tgt.filePath
+			break
+		}
+	}
+	if filePath == "" {
+		_ = client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, logtail.SearchResult{
+			Entries: []logtail.SearchMatch{},
+			Error:   fmt.Sprintf("该节点未配置资产 %s 的日志文件路径", req.AssetKey),
+		})
+		return
+	}
+
+	res, err := logtail.SearchLogFile(ctx, filePath, req)
+	if err != nil {
+		res.Error = err.Error()
+	}
+	if submitErr := client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, res); submitErr != nil {
+		log.Printf("[humon-agent] submit log_search result failed task=%s: %v", task.TaskID, submitErr)
 	}
 }

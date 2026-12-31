@@ -31,6 +31,7 @@ from app.routers import alerts as alerts_router
 from app.routers import auth as auth_router
 from app.routers import dashboard as dashboard_router
 from app.routers import ingest as ingest_router
+from app.services.agent_tasks import AgentTaskBroker
 from app.services.alert_engine import AlertEngine
 from app.services.config_sync import sync_declarative_config
 from app.services.logs import prune_logs_older_than
@@ -333,6 +334,7 @@ def create_app(
     app.state.wecom_notifier = notifier
     app.state.alert_engine = alert_engine
     app.state.scheduler_state = scheduler_state
+    app.state.agent_task_broker = AgentTaskBroker()
 
     app.add_middleware(
         CORSMiddleware,
