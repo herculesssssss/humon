@@ -175,21 +175,27 @@ def build_command_preview(
     context_lines: int,
     limit: int,
     timezone_name: str = "Asia/Shanghai",
+    end_date: str = "",
 ) -> str:
     parts: List[str] = []
     safe_path = _shell_quote(source_file)
     d = (date or "").strip()
+    ed = (end_date or "").strip()
     st = (start_time or "").strip()
     et = (end_time or "").strip()
-    if d or st or et:
+    if d or ed or st or et:
+        if not d and ed:
+            d = ed
         if not d:
             try:
                 d = dt.datetime.now(ZoneInfo(timezone_name)).strftime("%Y-%m-%d")
             except Exception:
                 d = utcnow().strftime("%Y-%m-%d")
+        if not ed:
+            ed = d
         ns = _norm_time_str(st, False)
         ne = _norm_time_str(et, True)
-        parts.append(f"awk '$0 >= \"{d} {ns}\" && $0 <= \"{d} {ne}.999\"' {safe_path}")
+        parts.append(f"awk '$0 >= \"{d} {ns}\" && $0 <= \"{ed} {ne}.999\"' {safe_path}")
 
     lv = (level or "").strip().upper()
     if lv and lv != "ALL":
@@ -217,6 +223,7 @@ def search_mock_logs_fallback(
     asset: Asset,
     *,
     date: str,
+    end_date: str = "",
     start_time: str,
     end_time: str,
     level: str,
@@ -236,15 +243,20 @@ def search_mock_logs_fallback(
 
     q = db.query(LogEntry).filter(LogEntry.asset_id == asset.id)
     d = (date or "").strip()
+    ed = (end_date or "").strip()
     st = (start_time or "").strip()
     et = (end_time or "").strip()
-    if d or st or et:
+    if d or ed or st or et:
+        if not d and ed:
+            d = ed
         if not d:
             d = dt.datetime.now(tz).strftime("%Y-%m-%d")
+        if not ed:
+            ed = d
         ns = _norm_time_str(st, False)
         ne = _norm_time_str(et, True)
         start_local = dt.datetime.strptime(f"{d} {ns}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
-        end_local = dt.datetime.strptime(f"{d} {ne}", "%Y-%m-%d %H:%M:%S").replace(
+        end_local = dt.datetime.strptime(f"{ed} {ne}", "%Y-%m-%d %H:%M:%S").replace(
             microsecond=999999, tzinfo=tz
         )
         start_utc = start_local.astimezone(dt.timezone.utc).replace(tzinfo=None)
@@ -330,6 +342,7 @@ def search_mock_logs_fallback(
         "command_preview": build_command_preview(
             source_file=source_file,
             date=date,
+            end_date=end_date,
             start_time=start_time,
             end_time=end_time,
             level=level,

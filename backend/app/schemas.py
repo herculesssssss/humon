@@ -162,6 +162,7 @@ class AgentTaskResultRequest(BaseModel):
 
 class LogSearchRequest(BaseModel):
     date: str = Field("", max_length=16)
+    end_date: str = Field("", max_length=16)
     start_time: str = Field("", max_length=16)
     end_time: str = Field("", max_length=16)
     level: str = Field("all", max_length=16)
@@ -174,7 +175,7 @@ class LogSearchRequest(BaseModel):
     start_offset: int = Field(0, ge=0)
     scan_end_offset: int = Field(0, ge=0)
 
-    @field_validator("date")
+    @field_validator("date", "end_date")
     @classmethod
     def _validate_date(cls, v: str) -> str:
         s = v.strip()
@@ -209,14 +210,21 @@ class LogSearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def _ensure_criteria(self) -> "LogSearchRequest":
+        if not self.date and self.end_date:
+            self.date = self.end_date
+        if self.date and not self.end_date:
+            self.end_date = self.date
+
         if not self.keyword.strip() and not self.date and self.level == "all":
             raise ValueError("请至少填写关键字、日期或日志级别中的一项检索条件")
+        if self.date and self.end_date and self.end_date < self.date:
+            raise ValueError("结束日期不能早于开始日期")
         if self.is_regex and self.keyword.strip():
             try:
                 re.compile(self.keyword.strip())
             except re.error as exc:
                 raise ValueError(f"正则表达式无效: {exc}") from exc
-        if self.start_time and self.end_time:
+        if self.start_time and self.end_time and self.date == self.end_date:
             s_norm = self.start_time + (":00" if len(self.start_time) == 5 else "")
             e_norm = self.end_time + (":59" if len(self.end_time) == 5 else "")
             if e_norm < s_norm:

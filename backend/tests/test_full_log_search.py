@@ -86,6 +86,13 @@ async def test_full_log_search_agent_long_poll_roundtrip(tmp_path: Path) -> None
         )
         assert bad_window.status_code == 422
 
+        bad_date_order = await client.post(
+            f"/api/assets/{asset_id}/logs/search",
+            headers=user_headers,
+            json={"date": "2026-12-30", "end_date": "2026-12-29", "keyword": "x"},
+        )
+        assert bad_date_order.status_code == 422
+
         # 4. 模拟 Agent 开启反向长轮询 + 前端并发触发检索 + Agent 回传结果
         async def fake_agent_worker() -> dict:
             poll_resp = await client.post(
@@ -103,6 +110,8 @@ async def test_full_log_search_agent_long_poll_roundtrip(tmp_path: Path) -> None
             assert task is not None
             assert task["task_type"] == "log_search"
             assert task["payload"]["keyword"] == "ORD-20261230-888"
+            assert task["payload"]["date"] == "2026-12-29"
+            assert task["payload"]["end_date"] == "2026-12-30"
             assert task["payload"]["start_offset"] == 4096
             assert task["payload"]["scan_end_offset"] == 15_000_000_000
 
@@ -162,9 +171,10 @@ async def test_full_log_search_agent_long_poll_roundtrip(tmp_path: Path) -> None
             f"/api/assets/{asset_id}/logs/search",
             headers=user_headers,
             json={
-                "date": "2026-12-30",
-                "start_time": "14:00:00",
-                "end_time": "15:00:00",
+                "date": "2026-12-29",
+                "end_date": "2026-12-30",
+                "start_time": "22:00:00",
+                "end_time": "02:00:00",
                 "level": "ERROR",
                 "keyword": "ORD-20261230-888",
                 "context_lines": 1,

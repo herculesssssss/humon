@@ -174,3 +174,62 @@ func TestSearchLogFileResumableChunkedScan(t *testing.T) {
 		t.Fatalf("expected chunk2 to resume seamlessly at target-event-15, got %q", chunk2.Entries[0].Message)
 	}
 }
+
+func TestSearchLogFileMultiDayAndOvernightRange(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "multi.log")
+	var b strings.Builder
+
+	// 写入 3 天数据，其中包含 12-29 23:30 与 12-30 01:30 跨午夜日志
+	b.WriteString("2026-12-28 18:00:00.000 INFO 1 --- [main] App : hit-day28\n")
+	b.WriteString("2026-12-29 10:00:00.000 INFO 1 --- [main] App : hit-day29-morning\n")
+	b.WriteString("2026-12-29 23:30:00.000 WARN 1 --- [main] App : hit-day29-night\n")
+	b.WriteString("2026-12-30 01:30:00.000 ERROR 1 --- [main] App : hit-day30-early\n")
+	b.WriteString("2026-12-30 16:00:00.000 INFO 1 --- [main] App : hit-day30-afternoon\n")
+	b.WriteString("2026-12-31 09:00:00.000 INFO 1 --- [main] App : hit-day31\n")
+
+	if err := os.WriteFile(logPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 跨两天全天区间 12-29 ~ 12-30
+	res, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-29",
+		EndDate: "2026-12-30",
+		Keyword: "hit-",
+	})
+	if err != nil {
+		t.Fatalf("multi-day search failed: %v", err)
+	}
+	if len(res.Entries) != 4 {
+		t.Fatalf("expected 4 matches across 12-29..12-30, got %d", len(res.Entries))
+	}
+	if !strings.Contains(res.CommandPreview, "2026-12-29 00:00:00") || !strings.Contains(res.CommandPreview, "2026-12-30 23:59:59.999") {
+		t.Fatalf("unexpected multi-day command preview: %s", res.CommandPreview)
+	}
+
+	// 2. 跨午夜时段 12-29 22:00 ~ 12-30 02:00（end_time < start_time 在跨天场景合法）
+	overnight, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:      "2026-12-29",
+		EndDate:   "2026-12-30",
+		StartTime: "22:00:00",
+		EndTime:   "02:00:00",
+		Keyword:   "hit-",
+	})
+	if err != nil {
+		t.Fatalf("overnight search failed: %v", err)
+	}
+	if len(overnight.Entries) != 2 {
+		t.Fatalf("expected 2 overnight matches, got %d", len(overnight.Entries))
+	}
+
+	// 3. end_date 早于 date 应报错
+	_, err = SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-30",
+		EndDate: "2026-12-29",
+		Keyword: "hit-",
+	})
+	if err == nil {
+		t.Fatalf("expected error when end_date < date")
+	}
+}

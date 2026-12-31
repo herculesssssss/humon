@@ -374,6 +374,7 @@ async def search_asset_full_logs(
         task_payload = {
             "asset_key": asset.asset_key,
             "date": payload.date,
+            "end_date": payload.end_date,
             "start_time": payload.start_time,
             "end_time": payload.end_time,
             "level": payload.level,
@@ -417,6 +418,7 @@ async def search_asset_full_logs(
             db,
             asset,
             date=payload.date,
+            end_date=payload.end_date,
             start_time=payload.start_time,
             end_time=payload.end_time,
             level=payload.level,

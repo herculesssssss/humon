@@ -25,10 +25,11 @@ const (
 	maxProbeBytes           = 1024 * 1024
 )
 
-// SearchRequest 描述从服务端下发的结构化日志文件全文检索参数（支持分片游标续扫）。
+// SearchRequest 描述从服务端下发的结构化日志文件全文检索参数（支持单日/跨天区间与分片游标续扫）。
 type SearchRequest struct {
 	AssetKey      string `json:"asset_key"`
-	Date          string `json:"date"`            // YYYY-MM-DD（可选）
+	Date          string `json:"date"`            // 起始日期 YYYY-MM-DD（可选）
+	EndDate       string `json:"end_date"`        // 结束日期 YYYY-MM-DD（可选，空则同 Date）
 	StartTime     string `json:"start_time"`      // HH:MM 或 HH:MM:SS（可选）
 	EndTime       string `json:"end_time"`        // HH:MM 或 HH:MM:SS（可选）
 	Level         string `json:"level"`           // all / ERROR / WARN / INFO / DEBUG
@@ -98,17 +99,30 @@ func normalizeTimePart(raw string, isEnd bool) (string, error) {
 
 func resolveSearchWindow(req SearchRequest) (startTS, endTS time.Time, hasStart, hasEnd bool, err error) {
 	dateStr := strings.TrimSpace(req.Date)
+	endDateStr := strings.TrimSpace(req.EndDate)
 	startStr := strings.TrimSpace(req.StartTime)
 	endStr := strings.TrimSpace(req.EndTime)
 
-	if dateStr == "" && startStr == "" && endStr == "" {
+	if dateStr == "" && endDateStr == "" && startStr == "" && endStr == "" {
 		return time.Time{}, time.Time{}, false, false, nil
+	}
+	if dateStr == "" && endDateStr != "" {
+		dateStr = endDateStr
 	}
 	if dateStr == "" {
 		dateStr = time.Now().In(time.Local).Format("2006-01-02")
 	}
+	if endDateStr == "" {
+		endDateStr = dateStr
+	}
 	if _, err := time.ParseInLocation("2006-01-02", dateStr, time.Local); err != nil {
 		return time.Time{}, time.Time{}, false, false, fmt.Errorf("invalid date %q (expected YYYY-MM-DD)", dateStr)
+	}
+	if _, err := time.ParseInLocation("2006-01-02", endDateStr, time.Local); err != nil {
+		return time.Time{}, time.Time{}, false, false, fmt.Errorf("invalid end_date %q (expected YYYY-MM-DD)", endDateStr)
+	}
+	if endDateStr < dateStr {
+		return time.Time{}, time.Time{}, false, false, errors.New("end_date must be greater than or equal to date")
 	}
 
 	normStart, err := normalizeTimePart(startStr, false)
@@ -124,7 +138,7 @@ func resolveSearchWindow(req SearchRequest) (startTS, endTS time.Time, hasStart,
 	if err != nil {
 		return time.Time{}, time.Time{}, false, false, err
 	}
-	eTS, err := time.ParseInLocation("2006-01-02 15:04:05", dateStr+" "+normEnd, time.Local)
+	eTS, err := time.ParseInLocation("2006-01-02 15:04:05", endDateStr+" "+normEnd, time.Local)
 	if err != nil {
 		return time.Time{}, time.Time{}, false, false, err
 	}
@@ -141,15 +155,22 @@ func BuildEquivalentCommand(filePath string, req SearchRequest) string {
 	parts := make([]string, 0, 4)
 
 	dateStr := strings.TrimSpace(req.Date)
+	endDateStr := strings.TrimSpace(req.EndDate)
 	startStr := strings.TrimSpace(req.StartTime)
 	endStr := strings.TrimSpace(req.EndTime)
-	if dateStr != "" || startStr != "" || endStr != "" {
+	if dateStr != "" || endDateStr != "" || startStr != "" || endStr != "" {
+		if dateStr == "" && endDateStr != "" {
+			dateStr = endDateStr
+		}
 		if dateStr == "" {
 			dateStr = time.Now().In(time.Local).Format("2006-01-02")
 		}
+		if endDateStr == "" {
+			endDateStr = dateStr
+		}
 		ns, _ := normalizeTimePart(startStr, false)
 		ne, _ := normalizeTimePart(endStr, true)
-		parts = append(parts, fmt.Sprintf("awk '$0 >= \"%s %s\" && $0 <= \"%s %s.999\"' %s", dateStr, ns, dateStr, ne, safePath))
+		parts = append(parts, fmt.Sprintf("awk '$0 >= \"%s %s\" && $0 <= \"%s %s.999\"' %s", dateStr, ns, endDateStr, ne, safePath))
 	}
 
 	level := strings.ToUpper(strings.TrimSpace(req.Level))

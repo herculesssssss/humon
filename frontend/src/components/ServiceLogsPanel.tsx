@@ -23,8 +23,7 @@ import {
 } from "../api/client";
 import { useI18n } from "../i18n/I18nContext";
 import { CompactSelect, CompactSelectOption } from "./CompactSelect";
-import { DatePicker } from "./DatePicker";
-import { TimeRangePicker } from "./TimeRangePicker";
+import { DateTimeRangePicker } from "./DateTimeRangePicker";
 
 interface ServiceLogsPanelProps {
   assetId: number;
@@ -126,8 +125,9 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // 全文检索状态
-  const [fullDate, setFullDate] = useState<string>(() => localDateOffset(0));
+  // 全文检索状态（支持单日与跨天日期区间）
+  const [fullStartDate, setFullStartDate] = useState<string>(() => localDateOffset(0));
+  const [fullEndDate, setFullEndDate] = useState<string>(() => localDateOffset(0));
   const [startTime, setStartTime] = useState("00:00:00");
   const [endTime, setEndTime] = useState("23:59:59");
   const [fullLevel, setFullLevel] = useState<LevelFilter>("all");
@@ -241,7 +241,7 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
     setScanHitBudget(false);
 
     const trimmedKw = fullKeyword.trim();
-    if (!trimmedKw && !fullDate && fullLevel === "all") {
+    if (!trimmedKw && !fullStartDate && fullLevel === "all") {
       setFullError("请至少填写关键字、日期或日志级别中的一项检索条件");
       return;
     }
@@ -279,9 +279,10 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
         const chunk = await api.searchAssetFullLogs(
           assetId,
           {
-            date: fullDate,
-            start_time: fullDate ? startTime : "",
-            end_time: fullDate ? endTime : "",
+            date: fullStartDate,
+            end_date: fullEndDate || fullStartDate,
+            start_time: fullStartDate ? startTime : "",
+            end_time: fullStartDate ? endTime : "",
             level: fullLevel,
             keyword: trimmedKw,
             is_regex: isRegex,
@@ -384,7 +385,11 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
     const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const safeDate = fullDate || "all";
+    const safeDate = !fullStartDate
+      ? "all"
+      : fullEndDate && fullEndDate !== fullStartDate
+        ? `${fullStartDate}_${fullEndDate}`
+        : fullStartDate;
     a.href = url;
     a.download = `${fullResult.source_file || "logs"}-${safeDate}.txt`;
     document.body.appendChild(a);
@@ -736,17 +741,20 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
               )}
             </div>
 
-            {/* 第二行：统一 h-8 结构化筛选栏（日期 + 时间段 + 级别 + 上下文 + 上限） */}
+            {/* 第二行：统一 h-8 结构化筛选栏（起止时间范围 + 级别 + 上下文 + 上限） */}
             <div className="flex flex-wrap items-center gap-2">
-              <DatePicker value={fullDate} onChange={setFullDate} placeholder={t("logs.full.anyDate")} />
-
-              <TimeRangePicker
-                startTime={startTime}
-                endTime={endTime}
-                disabled={!fullDate}
-                onChange={(s, e) => {
-                  setStartTime(s);
-                  setEndTime(e);
+              <DateTimeRangePicker
+                value={{
+                  startDate: fullStartDate,
+                  startTime,
+                  endDate: fullEndDate,
+                  endTime,
+                }}
+                onChange={(next) => {
+                  setFullStartDate(next.startDate);
+                  setFullEndDate(next.endDate);
+                  setStartTime(next.startTime || "00:00:00");
+                  setEndTime(next.endTime || "23:59:59");
                 }}
               />
 

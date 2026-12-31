@@ -111,6 +111,7 @@ export interface AssetLogsResponse {
 
 export interface FullLogSearchRequest {
   date?: string;
+  end_date?: string;
   start_time?: string;
   end_time?: string;
   level?: string;
