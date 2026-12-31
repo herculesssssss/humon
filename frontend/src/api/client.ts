@@ -121,7 +121,9 @@ export interface FullLogSearchRequest {
   context_lines?: number;
   limit?: number;
   max_seconds?: number;
+  order?: "desc" | "asc";
   start_offset?: number;
+  scan_start_offset?: number;
   scan_end_offset?: number;
 }
 

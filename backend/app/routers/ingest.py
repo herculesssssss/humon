@@ -23,9 +23,14 @@ router = APIRouter(prefix="/api", tags=["ingest"])
 _T = TypeVar("_T", bound=BaseModel)
 
 
-async def _read_bounded_json(request: Request, model_cls: Type[_T]) -> _T:
+async def _read_bounded_json(
+    request: Request,
+    model_cls: Type[_T],
+    max_bytes_override: int = 0,
+) -> _T:
     """在鉴权通过后按流式分块读取并校验上报体，彻底阻断未鉴权缓冲与 Chunked OOM。"""
-    max_bytes = int(getattr(request.app.state.settings, "max_ingest_bytes", 2 * 1024 * 1024))
+    default_max = int(getattr(request.app.state.settings, "max_ingest_bytes", 2 * 1024 * 1024))
+    max_bytes = max(default_max, max_bytes_override) if max_bytes_override > 0 else default_max
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -101,7 +106,12 @@ async def submit_agent_task_result(
     request: Request,
     _token: str = Depends(verify_agent_token),
 ) -> dict:
-    payload = await _read_bounded_json(request, AgentTaskResultRequest)
+    # 日志全文检索含上下文与堆栈时体积可能大于常规指标上报，单独放宽上限至 6MB（同时受 Agent Token 鉴权保护）
+    payload = await _read_bounded_json(
+        request,
+        AgentTaskResultRequest,
+        max_bytes_override=6 * 1024 * 1024,
+    )
     broker = request.app.state.agent_task_broker
     accepted = broker.submit_result(
         task_id=task_id,

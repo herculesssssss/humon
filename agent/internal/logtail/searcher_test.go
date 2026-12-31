@@ -2,6 +2,7 @@ package logtail
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ func TestSearchLogFileBinarySeekAndMultilineStack(t *testing.T) {
 		t.Fatalf("write test log: %v", err)
 	}
 
-	// 1. 按日期 + 时间段 + 关键字 + 上下文检索
+	// 1. 默认倒序（最新优先）：按日期 + 时间段 + 关键字 + 上下文检索
 	res, err := SearchLogFile(context.Background(), logPath, SearchRequest{
 		Date:         "2026-12-30",
 		StartTime:    "14:00",
@@ -63,14 +64,31 @@ func TestSearchLogFileBinarySeekAndMultilineStack(t *testing.T) {
 	if len(res.Entries) != 2 {
 		t.Fatalf("expected 2 matches, got %d (%+v)", len(res.Entries), res.Entries)
 	}
-	if res.Entries[0].Level != "ERROR" || res.Entries[0].StackLines != 3 {
-		t.Fatalf("expected ERROR with 3 stack lines, got level=%s stackLines=%d", res.Entries[0].Level, res.Entries[0].StackLines)
+	// 默认倒序：Entries[0] 为 14:30:00 WARN，Entries[1] 为 14:05:11 ERROR（含 3 行堆栈与前后上下文）
+	if res.Entries[0].Level != "WARN" || res.Entries[1].Level != "ERROR" || res.Entries[1].StackLines != 3 {
+		t.Fatalf("unexpected desc order/stack: [0]=%s [1]=%s stackLines=%d", res.Entries[0].Level, res.Entries[1].Level, res.Entries[1].StackLines)
 	}
-	if len(res.Entries[0].ContextBefore) != 1 || !strings.Contains(res.Entries[0].ContextBefore[0], "context before line") {
-		t.Fatalf("unexpected context_before: %+v", res.Entries[0].ContextBefore)
+	if len(res.Entries[1].ContextBefore) != 1 || !strings.Contains(res.Entries[1].ContextBefore[0], "context before line") {
+		t.Fatalf("unexpected context_before: %+v", res.Entries[1].ContextBefore)
 	}
-	if len(res.Entries[0].ContextAfter) != 1 || !strings.Contains(res.Entries[0].ContextAfter[0], "context after line") {
-		t.Fatalf("unexpected context_after: %+v", res.Entries[0].ContextAfter)
+	if len(res.Entries[1].ContextAfter) != 1 || !strings.Contains(res.Entries[1].ContextAfter[0], "context after line") {
+		t.Fatalf("unexpected context_after: %+v", res.Entries[1].ContextAfter)
+	}
+
+	// 1b. 显式正序（最早优先）：Entries[0] 应为 14:05:11 ERROR
+	resAsc, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:      "2026-12-30",
+		StartTime: "14:00",
+		EndTime:   "15:00",
+		Keyword:   "ord-20261230-888",
+		Order:     "asc",
+		Limit:     50,
+	})
+	if err != nil {
+		t.Fatalf("asc search failed: %v", err)
+	}
+	if len(resAsc.Entries) != 2 || resAsc.Entries[0].Level != "ERROR" || resAsc.Entries[1].Level != "WARN" {
+		t.Fatalf("unexpected asc order: %+v", resAsc.Entries)
 	}
 
 	// 2. 搜索栈内关键字 + 仅 ERROR 级别
@@ -139,39 +157,68 @@ func TestSearchLogFileResumableChunkedScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 模拟分两段接力续扫：第一段拿前 15 条，拿到 next_offset 后从精确行首继续扫完剩余 25 条
+	// A. 倒序（最新优先）分两段接力续扫：第一段拿最新 15 条（39..25），第二段从 next_offset 续扫剩余 25 条（24..00）
 	chunk1, err := SearchLogFile(context.Background(), logPath, SearchRequest{
 		Date:    "2026-12-31",
 		Keyword: "target-event-",
+		Order:   "desc",
 		Limit:   15,
 	})
 	if err != nil {
-		t.Fatalf("chunk1 failed: %v", err)
+		t.Fatalf("desc chunk1 failed: %v", err)
 	}
 	if len(chunk1.Entries) != 15 || chunk1.Completed || chunk1.NextOffset <= 0 {
-		t.Fatalf("unexpected chunk1: len=%d completed=%v next=%d", len(chunk1.Entries), chunk1.Completed, chunk1.NextOffset)
+		t.Fatalf("unexpected desc chunk1: len=%d completed=%v next=%d", len(chunk1.Entries), chunk1.Completed, chunk1.NextOffset)
+	}
+	if !strings.Contains(chunk1.Entries[0].Message, "target-event-39") {
+		t.Fatalf("expected desc chunk1[0] to be target-event-39, got %q", chunk1.Entries[0].Message)
 	}
 
 	chunk2, err := SearchLogFile(context.Background(), logPath, SearchRequest{
-		Date:          "2026-12-31",
-		Keyword:       "target-event-",
-		Limit:         50,
-		StartOffset:   chunk1.NextOffset,
-		ScanEndOffset: chunk1.ScanEndOffset,
+		Date:            "2026-12-31",
+		Keyword:         "target-event-",
+		Order:           "desc",
+		Limit:           50,
+		StartOffset:     chunk1.NextOffset,
+		ScanStartOffset: chunk1.ScanStartOffset,
+		ScanEndOffset:   chunk1.ScanEndOffset,
 	})
 	if err != nil {
-		t.Fatalf("chunk2 failed: %v", err)
+		t.Fatalf("desc chunk2 failed: %v", err)
 	}
 	if !chunk2.Completed {
-		t.Fatalf("expected chunk2 to complete, truncated=%v reason=%s", chunk2.Truncated, chunk2.TruncatedReason)
+		t.Fatalf("expected desc chunk2 to complete, truncated=%v reason=%s", chunk2.Truncated, chunk2.TruncatedReason)
+	}
+	if len(chunk1.Entries)+len(chunk2.Entries) != 40 {
+		t.Fatalf("expected 40 total unique entries across desc chunks, got %d (%d + %d)", len(chunk1.Entries)+len(chunk2.Entries), len(chunk1.Entries), len(chunk2.Entries))
+	}
+	if !strings.Contains(chunk2.Entries[0].Message, "target-event-24") {
+		t.Fatalf("expected desc chunk2 to resume seamlessly at target-event-24, got %q", chunk2.Entries[0].Message)
 	}
 
-	total := len(chunk1.Entries) + len(chunk2.Entries)
-	if total != 40 {
-		t.Fatalf("expected 40 total unique entries across chunks, got %d (%d + %d)", total, len(chunk1.Entries), len(chunk2.Entries))
+	// B. 正序（最早优先）分两段接力续扫：第一段拿最早 15 条（00..14），第二段续扫 15..39
+	asc1, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:    "2026-12-31",
+		Keyword: "target-event-",
+		Order:   "asc",
+		Limit:   15,
+	})
+	if err != nil {
+		t.Fatalf("asc chunk1 failed: %v", err)
 	}
-	if !strings.Contains(chunk2.Entries[0].Message, "target-event-15") {
-		t.Fatalf("expected chunk2 to resume seamlessly at target-event-15, got %q", chunk2.Entries[0].Message)
+	asc2, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:          "2026-12-31",
+		Keyword:       "target-event-",
+		Order:         "asc",
+		Limit:         50,
+		StartOffset:   asc1.NextOffset,
+		ScanEndOffset: asc1.ScanEndOffset,
+	})
+	if err != nil {
+		t.Fatalf("asc chunk2 failed: %v", err)
+	}
+	if len(asc1.Entries)+len(asc2.Entries) != 40 || !strings.Contains(asc2.Entries[0].Message, "target-event-15") {
+		t.Fatalf("unexpected asc resumable result: total=%d first_of_chunk2=%q", len(asc1.Entries)+len(asc2.Entries), asc2.Entries[0].Message)
 	}
 }
 
@@ -231,5 +278,39 @@ func TestSearchLogFileMultiDayAndOvernightRange(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected error when end_date < date")
+	}
+}
+
+func TestSearchLogFileContext10Limit500StaysUnderServerPayloadLimit(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "report.log")
+	var b strings.Builder
+	// 复现线上 report 服务场景：每条约 450 字节中文 JSON 日志 + 无关键字 + 上下文 ±10 行 + 上限 500 条
+	payload := `{"model":"UploadFile","fileName":"【账户余额明细报表[桃园居国际花园十一区商业街][全部][李琴].xlsx】","status":"SUCCESS","payload":"` + strings.Repeat(`"key":"val",`, 20) + `"}`
+	for i := 0; i < 600; i++ {
+		b.WriteString(fmt.Sprintf("2026-12-30 10:%02d:%02d.123 INFO 1 --- [http-nio-8000] c.g.r.ReportExportServiceImpl : RemoteModelResult #%04d %s\n", (i/60)%60, i%60, i, payload))
+	}
+	if err := os.WriteFile(logPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SearchLogFile(context.Background(), logPath, SearchRequest{
+		Date:         "2026-12-30",
+		EndDate:      "2026-12-31",
+		ContextLines: 10,
+		Limit:        500,
+	})
+	if err != nil {
+		t.Fatalf("search failed: %v", err)
+	}
+	rawJSON, err := json.Marshal(map[string]any{"agent_key": "host-1", "result": res})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawJSON) > 1600*1024 {
+		t.Fatalf("serialized payload too large: %d bytes (would trigger server 413 and 504 timeout)", len(rawJSON))
+	}
+	if len(res.Entries) == 0 {
+		t.Fatalf("expected non-empty matches")
 	}
 }

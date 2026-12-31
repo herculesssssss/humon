@@ -172,8 +172,18 @@ class LogSearchRequest(BaseModel):
     context_lines: int = Field(0, ge=0, le=20)
     limit: int = Field(200, ge=1, le=500)
     max_seconds: int = Field(15, ge=3, le=25)
+    order: str = Field("desc", max_length=8)
     start_offset: int = Field(0, ge=0)
+    scan_start_offset: int = Field(0, ge=0)
     scan_end_offset: int = Field(0, ge=0)
+
+    @field_validator("order")
+    @classmethod
+    def _validate_order(cls, v: str) -> str:
+        s = (v or "desc").strip().lower()
+        if s not in ("desc", "asc"):
+            raise ValueError("order must be desc or asc")
+        return s
 
     @field_validator("date", "end_date")
     @classmethod

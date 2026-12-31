@@ -176,6 +176,7 @@ def build_command_preview(
     limit: int,
     timezone_name: str = "Asia/Shanghai",
     end_date: str = "",
+    order: str = "desc",
 ) -> str:
     parts: List[str] = []
     safe_path = _shell_quote(source_file)
@@ -211,10 +212,13 @@ def build_command_preview(
         cmd = f"grep {flags} {_shell_quote(kw)}"
         parts.append(f"{cmd} {safe_path}" if not parts else cmd)
 
+    is_asc = (order or "desc").strip().lower() == "asc"
     if not parts:
-        parts.append(f"tail -n {limit} {safe_path}")
+        parts.append(
+            f"head -n {limit} {safe_path}" if is_asc else f"tail -n {limit} {safe_path} | tac"
+        )
     else:
-        parts.append(f"head -n {limit}")
+        parts.append(f"head -n {limit}" if is_asc else f"tail -n {limit} | tac")
     return " | ".join(parts)
 
 
@@ -232,6 +236,7 @@ def search_mock_logs_fallback(
     case_sensitive: bool,
     context_lines: int,
     limit: int,
+    order: str = "desc",
     timezone_name: str = "Asia/Shanghai",
 ) -> Dict[str, Any]:
     """仅在 mock 演示模式下对 SQLite 演示日志执行全文检索，方便本地直观体验界面。"""
@@ -291,8 +296,11 @@ def search_mock_logs_fallback(
     truncated = False
     truncated_reason = ""
     approx_bytes = 0
+    is_asc = (order or "desc").strip().lower() == "asc"
 
-    for idx, row in enumerate(rows):
+    indices = range(len(rows)) if is_asc else range(len(rows) - 1, -1, -1)
+    for idx in indices:
+        row = rows[idx]
         approx_bytes += len(row.message or "") + len(row.stack_trace or "") + 64
         if not _matches(row):
             continue
@@ -331,7 +339,7 @@ def search_mock_logs_fallback(
         "file_size_bytes": approx_bytes,
         "scan_start_offset": 0,
         "scan_end_offset": approx_bytes,
-        "next_offset": approx_bytes,
+        "next_offset": approx_bytes if is_asc else 0,
         "completed": True,
         "scanned_bytes": approx_bytes,
         "seek_used": False,
@@ -352,6 +360,7 @@ def search_mock_logs_fallback(
             context_lines=context_lines,
             limit=limit,
             timezone_name=timezone_name,
+            order=order,
         ),
         "entries": entries,
     }

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   Check,
   ChevronDown,
   ChevronRight,
@@ -136,6 +138,7 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [contextLines, setContextLines] = useState(0);
   const [fullLimit, setFullLimit] = useState(200);
+  const [fullOrder, setFullOrder] = useState<"desc" | "asc">("desc");
   const [fullLoading, setFullLoading] = useState(false);
   const [fullError, setFullError] = useState("");
   const [fullResult, setFullResult] = useState<FullLogSearchResponse | null>(null);
@@ -235,11 +238,15 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
     setFullLoading(false);
   };
 
-  const runChunkedFullSearch = async (resumeFromPrevious: boolean) => {
+  const runChunkedFullSearch = async (
+    resumeFromPrevious: boolean,
+    orderOverride?: "desc" | "asc"
+  ) => {
     setFullError("");
     setScanStoppedByUser(false);
     setScanHitBudget(false);
 
+    const activeOrder = orderOverride ?? fullOrder;
     const trimmedKw = fullKeyword.trim();
     if (!trimmedKw && !fullStartDate && fullLevel === "all") {
       setFullError("请至少填写关键字、日期或日志级别中的一项检索条件");
@@ -290,7 +297,9 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
             context_lines: contextLines,
             limit: remainingLimit,
             max_seconds: 15,
+            order: activeOrder,
             start_offset: curStartOffset,
+            scan_start_offset: fixedScanStart,
             scan_end_offset: fixedScanEnd,
           },
           controller.signal
@@ -332,10 +341,16 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
         const hitLimit =
           accumulated.entries.length >= fullLimit || chunk.truncated_reason === "limit_reached";
         const hitSize = chunk.truncated_reason === "size_limit";
+        const offsetProgressed =
+          activeOrder === "desc"
+            ? curStartOffset === 0
+              ? chunk.next_offset > fixedScanStart && chunk.next_offset < fixedScanEnd
+              : chunk.next_offset < curStartOffset && chunk.next_offset > fixedScanStart
+            : chunk.next_offset > curStartOffset;
         const canResumeMore =
           !chunk.completed &&
           chunk.truncated_reason === "timeout" &&
-          chunk.next_offset > curStartOffset &&
+          offsetProgressed &&
           !hitLimit &&
           !hitSize;
 
@@ -363,6 +378,15 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
   const handleFullSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
     await runChunkedFullSearch(false);
+  };
+
+  const handleOrderSwitch = (nextOrder: "desc" | "asc") => {
+    if (nextOrder === fullOrder) return;
+    setFullOrder(nextOrder);
+    // 已有检索结果时自动按新排序重查，交互更丝滑
+    if (fullResult) {
+      void runChunkedFullSearch(false, nextOrder);
+    }
   };
 
   const handleExportTxt = () => {
@@ -781,6 +805,40 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                 onChange={setFullLimit}
                 minMenuWidth={104}
               />
+
+              {/* 极简排序分段切换：最新优先 / 最早优先 */}
+              <div
+                role="group"
+                aria-label="日志排序方式"
+                className="ml-auto inline-flex h-8 items-center rounded-[6px] border border-[#dfdfdf] bg-white p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleOrderSwitch("desc")}
+                  title={t("logs.full.orderDescHint")}
+                  className={`inline-flex h-[26px] items-center gap-1 rounded-[4px] px-2 text-xs leading-none transition-colors ${
+                    fullOrder === "desc"
+                      ? "bg-[#111111] font-medium text-white"
+                      : "text-[#525252] hover:text-[#111111]"
+                  }`}
+                >
+                  <ArrowDownWideNarrow className="h-3 w-3 shrink-0" />
+                  <span>{t("logs.full.orderDesc")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOrderSwitch("asc")}
+                  title={t("logs.full.orderAscHint")}
+                  className={`inline-flex h-[26px] items-center gap-1 rounded-[4px] px-2 text-xs leading-none transition-colors ${
+                    fullOrder === "asc"
+                      ? "bg-[#111111] font-medium text-white"
+                      : "text-[#525252] hover:text-[#111111]"
+                  }`}
+                >
+                  <ArrowUpNarrowWide className="h-3 w-3 shrink-0" />
+                  <span>{t("logs.full.orderAsc")}</span>
+                </button>
+              </div>
             </div>
           </form>
 
@@ -813,14 +871,14 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                 {fullResult && (
                   <span className="tabular-nums font-medium text-[#111111]">
                     {(() => {
-                      const span =
-                        (fullResult.scan_end_offset || fullResult.file_size_bytes) -
-                        (fullResult.scan_start_offset || 0);
+                      const sStart = fullResult.scan_start_offset || 0;
+                      const sEnd = fullResult.scan_end_offset || fullResult.file_size_bytes;
+                      const span = sEnd - sStart;
                       if (span <= 0) return "0%";
-                      const done = Math.max(
-                        0,
-                        fullResult.next_offset - (fullResult.scan_start_offset || 0)
-                      );
+                      const done =
+                        fullOrder === "desc"
+                          ? Math.max(0, sEnd - fullResult.next_offset)
+                          : Math.max(0, fullResult.next_offset - sStart);
                       return `${Math.min(99, Math.round((done / span) * 100))}%`;
                     })()}
                   </span>
@@ -832,14 +890,14 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                     className="h-full rounded-full bg-[#3ecf8e] transition-all duration-300"
                     style={{
                       width: `${(() => {
-                        const span =
-                          (fullResult.scan_end_offset || fullResult.file_size_bytes) -
-                          (fullResult.scan_start_offset || 0);
+                        const sStart = fullResult.scan_start_offset || 0;
+                        const sEnd = fullResult.scan_end_offset || fullResult.file_size_bytes;
+                        const span = sEnd - sStart;
                         if (span <= 0) return 15;
-                        const done = Math.max(
-                          0,
-                          fullResult.next_offset - (fullResult.scan_start_offset || 0)
-                        );
+                        const done =
+                          fullOrder === "desc"
+                            ? Math.max(0, sEnd - fullResult.next_offset)
+                            : Math.max(0, fullResult.next_offset - sStart);
                         return Math.max(8, Math.min(99, Math.round((done / span) * 100)));
                       })()}%`,
                     }}
@@ -896,9 +954,11 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                       : truncatedText(fullResult.truncated_reason)}
                 </span>
                 {!fullResult.completed &&
-                  fullResult.next_offset > 0 &&
-                  fullResult.next_offset <
-                    (fullResult.scan_end_offset || fullResult.file_size_bytes) &&
+                  (fullOrder === "desc"
+                    ? fullResult.next_offset > (fullResult.scan_start_offset || 0)
+                    : fullResult.next_offset > 0 &&
+                      fullResult.next_offset <
+                        (fullResult.scan_end_offset || fullResult.file_size_bytes)) &&
                   fullResult.entries.length < fullLimit && (
                     <button
                       type="button"

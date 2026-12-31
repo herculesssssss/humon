@@ -457,5 +457,10 @@ func handleLogSearchTask(
 	}
 	if submitErr := client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, res); submitErr != nil {
 		log.Printf("[humon-agent] submit log_search result failed task=%s: %v", task.TaskID, submitErr)
+		// 回传极简错误体，避免服务端干等至 504 假超时
+		_ = client.SubmitTaskResult(ctx, task.TaskID, cfg.AssetKey, logtail.SearchResult{
+			Entries: []logtail.SearchMatch{},
+			Error:   fmt.Sprintf("回传检索结果失败: %v", submitErr),
+		})
 	}
 }

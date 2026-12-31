@@ -384,7 +384,9 @@ async def search_asset_full_logs(
             "context_lines": payload.context_lines,
             "limit": payload.limit,
             "max_seconds": payload.max_seconds,
+            "order": payload.order,
             "start_offset": payload.start_offset,
+            "scan_start_offset": payload.scan_start_offset,
             "scan_end_offset": payload.scan_end_offset,
         }
         try:
@@ -427,6 +429,7 @@ async def search_asset_full_logs(
             case_sensitive=payload.case_sensitive,
             context_lines=payload.context_lines,
             limit=payload.limit,
+            order=payload.order,
             timezone_name=settings.timezone,
         )
 

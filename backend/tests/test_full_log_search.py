@@ -221,7 +221,7 @@ async def test_full_log_search_mock_fallback(tmp_path: Path) -> None:
         resp = await client.post(
             f"/api/assets/{asset_id}/logs/search",
             headers=headers,
-            json={"level": "ERROR", "limit": 50},
+            json={"level": "ERROR", "limit": 50, "order": "desc"},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -229,3 +229,15 @@ async def test_full_log_search_mock_fallback(tmp_path: Path) -> None:
         assert data["completed"] is True
         assert "command_preview" in data
         assert isinstance(data["entries"], list)
+        if len(data["entries"]) >= 2:
+            assert data["entries"][0]["logged_at"] >= data["entries"][1]["logged_at"]
+
+        resp_asc = await client.post(
+            f"/api/assets/{asset_id}/logs/search",
+            headers=headers,
+            json={"level": "ERROR", "limit": 50, "order": "asc"},
+        )
+        assert resp_asc.status_code == 200
+        asc_entries = resp_asc.json()["entries"]
+        if len(asc_entries) >= 2:
+            assert asc_entries[0]["logged_at"] <= asc_entries[1]["logged_at"]

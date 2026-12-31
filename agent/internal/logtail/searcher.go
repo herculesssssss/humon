@@ -3,6 +3,7 @@ package logtail
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -19,28 +21,89 @@ const (
 	maxSearchContextLines   = 20
 	defaultSearchMaxSeconds = 15
 	maxSearchMaxSeconds     = 25
-	maxSearchPayloadBytes   = 1200 * 1024
+	maxSearchPayloadBytes   = 1400 * 1024
+	maxSearchMessageBytes   = 4000
+	maxSearchContextBytes   = 600
+	reverseBlockBytes       = 4 * 1024 * 1024
 	binarySearchStopWindow  = 64 * 1024
 	binarySearchMarginBytes = 128 * 1024
 	maxProbeBytes           = 1024 * 1024
 )
 
-// SearchRequest 描述从服务端下发的结构化日志文件全文检索参数（支持单日/跨天区间与分片游标续扫）。
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.ValidString(s[:cut]) {
+		cut--
+	}
+	return s[:cut] + " ...[truncated]"
+}
+
+// enforceJSONPayloadBudget 确保最终序列化后的 JSON 严格低于服务端上报上限，避免触发 HTTP 413。
+func enforceJSONPayloadBudget(res *SearchResult, budgetBytes int, isDesc bool) {
+	if len(res.Entries) <= 1 {
+		return
+	}
+	raw, err := json.Marshal(res)
+	if err != nil || len(raw) <= budgetBytes {
+		return
+	}
+
+	// 二分查找可安全装入 budgetBytes 的最大前缀条数
+	lo, hi := 1, len(res.Entries)
+	best := 1
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		probe := *res
+		probe.Entries = res.Entries[:mid]
+		probe.TotalMatched = mid
+		b, mErr := json.Marshal(&probe)
+		if mErr == nil && len(b) <= budgetBytes {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+
+	if best < len(res.Entries) {
+		droppedFirst := res.Entries[best]
+		lastKept := res.Entries[best-1]
+		res.Entries = res.Entries[:best]
+		res.TotalMatched = best
+		res.Truncated = true
+		res.TruncatedReason = "size_limit"
+		res.Completed = false
+		if isDesc {
+			if lastKept.ByteOffset > 0 {
+				res.NextOffset = lastKept.ByteOffset
+			}
+		} else if droppedFirst.ByteOffset > 0 {
+			res.NextOffset = droppedFirst.ByteOffset
+		}
+	}
+}
+
+// SearchRequest 描述从服务端下发的结构化日志文件全文检索参数（支持单日/跨天区间、正倒序与分片游标续扫）。
 type SearchRequest struct {
-	AssetKey      string `json:"asset_key"`
-	Date          string `json:"date"`            // 起始日期 YYYY-MM-DD（可选）
-	EndDate       string `json:"end_date"`        // 结束日期 YYYY-MM-DD（可选，空则同 Date）
-	StartTime     string `json:"start_time"`      // HH:MM 或 HH:MM:SS（可选）
-	EndTime       string `json:"end_time"`        // HH:MM 或 HH:MM:SS（可选）
-	Level         string `json:"level"`           // all / ERROR / WARN / INFO / DEBUG
-	Keyword       string `json:"keyword"`         // 关键字或正则
-	IsRegex       bool   `json:"is_regex"`        // 是否按正则匹配
-	CaseSensitive bool   `json:"case_sensitive"`  // 是否区分大小写
-	ContextLines  int    `json:"context_lines"`   // 命中前后附带上下文行数（0~20）
-	Limit         int    `json:"limit"`           // 本次分片最多返回条数（1~500）
-	MaxSeconds    int    `json:"max_seconds"`     // 单片最大扫描耗时秒数（3~25，默认 15s 防网关 60s 超时）
-	StartOffset   int64  `json:"start_offset"`    // 续扫起始字节偏移（>0 时直接 Seek 续扫）
-	ScanEndOffset int64  `json:"scan_end_offset"` // 续扫终止字节偏移（沿用首片二分定位的上界）
+	AssetKey        string `json:"asset_key"`
+	Date            string `json:"date"`              // 起始日期 YYYY-MM-DD（可选）
+	EndDate         string `json:"end_date"`          // 结束日期 YYYY-MM-DD（可选，空则同 Date）
+	StartTime       string `json:"start_time"`        // HH:MM 或 HH:MM:SS（可选）
+	EndTime         string `json:"end_time"`          // HH:MM 或 HH:MM:SS（可选）
+	Level           string `json:"level"`             // all / ERROR / WARN / INFO / DEBUG
+	Keyword         string `json:"keyword"`           // 关键字或正则
+	IsRegex         bool   `json:"is_regex"`          // 是否按正则匹配
+	CaseSensitive   bool   `json:"case_sensitive"`    // 是否区分大小写
+	ContextLines    int    `json:"context_lines"`     // 命中前后附带上下文行数（0~20）
+	Limit           int    `json:"limit"`             // 本次分片最多返回条数（1~500）
+	MaxSeconds      int    `json:"max_seconds"`       // 单片最大扫描耗时秒数（3~25，默认 15s 防网关 60s 超时）
+	Order           string `json:"order"`             // desc（最新优先，默认）| asc（最早优先）
+	StartOffset     int64  `json:"start_offset"`      // 续扫游标（asc 为起始下界，desc 为倒序上界）
+	ScanStartOffset int64  `json:"scan_start_offset"` // 续扫固定下界（沿用首片二分定位结果）
+	ScanEndOffset   int64  `json:"scan_end_offset"`   // 续扫固定上界（沿用首片二分定位结果）
 }
 
 // SearchMatch 表示单条命中的日志记录（含多行堆栈与可选上下文）。
@@ -204,13 +267,21 @@ func BuildEquivalentCommand(filePath string, req SearchRequest) string {
 	}
 
 	if len(parts) == 0 {
-		parts = append(parts, fmt.Sprintf("tail -n %d %s", clampInt(req.Limit, 1, maxSearchLimit), safePath))
+		if strings.EqualFold(strings.TrimSpace(req.Order), "asc") {
+			parts = append(parts, fmt.Sprintf("head -n %d %s", clampInt(req.Limit, 1, maxSearchLimit), safePath))
+		} else {
+			parts = append(parts, fmt.Sprintf("tail -n %d %s | tac", clampInt(req.Limit, 1, maxSearchLimit), safePath))
+		}
 	} else {
 		limit := req.Limit
 		if limit <= 0 {
 			limit = defaultSearchLimit
 		}
-		parts = append(parts, fmt.Sprintf("head -n %d", clampInt(limit, 1, maxSearchLimit)))
+		if strings.EqualFold(strings.TrimSpace(req.Order), "asc") {
+			parts = append(parts, fmt.Sprintf("head -n %d", clampInt(limit, 1, maxSearchLimit)))
+		} else {
+			parts = append(parts, fmt.Sprintf("tail -n %d | tac", clampInt(limit, 1, maxSearchLimit)))
+		}
 	}
 	return strings.Join(parts, " | ")
 }
@@ -597,24 +668,44 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 		return res, nil
 	}
 
+	isDesc := !strings.EqualFold(strings.TrimSpace(req.Order), "asc")
 	isResuming := req.StartOffset > 0
 	scanStart := int64(0)
 	scanEnd := fileSize
 
 	if isResuming {
-		// 续扫分片：直接从上一片精确行首游标继续，不重复二分，也不丢弃首行
-		if req.StartOffset >= fileSize {
-			res.ScanStartOffset = fileSize
-			res.ScanEndOffset = fileSize
-			res.NextOffset = fileSize
-			res.Completed = true
-			res.DurationMs = time.Since(started).Milliseconds()
-			return res, nil
-		}
-		scanStart = req.StartOffset
-		if req.ScanEndOffset > scanStart && req.ScanEndOffset <= fileSize {
-			scanEnd = req.ScanEndOffset
+		if isDesc {
+			// 倒序续扫：固定下界 scanStart，从上一片停下的上界 StartOffset 继续向前扫
+			if req.ScanStartOffset > 0 && req.ScanStartOffset < fileSize {
+				scanStart = req.ScanStartOffset
+			}
+			if req.ScanEndOffset > scanStart && req.ScanEndOffset <= fileSize {
+				scanEnd = req.ScanEndOffset
+			}
 			res.SeekUsed = hasStart && hasEnd
+			if req.StartOffset <= scanStart {
+				res.ScanStartOffset = scanStart
+				res.ScanEndOffset = scanEnd
+				res.NextOffset = scanStart
+				res.Completed = true
+				res.DurationMs = time.Since(started).Milliseconds()
+				return res, nil
+			}
+		} else {
+			// 正序续扫：直接从上一片精确行首游标继续，不重复二分，也不丢弃首行
+			if req.StartOffset >= fileSize {
+				res.ScanStartOffset = fileSize
+				res.ScanEndOffset = fileSize
+				res.NextOffset = fileSize
+				res.Completed = true
+				res.DurationMs = time.Since(started).Milliseconds()
+				return res, nil
+			}
+			scanStart = req.StartOffset
+			if req.ScanEndOffset > scanStart && req.ScanEndOffset <= fileSize {
+				scanEnd = req.ScanEndOffset
+				res.SeekUsed = hasStart && hasEnd
+			}
 		}
 	} else if hasStart && hasEnd {
 		var emptyRange bool
@@ -629,15 +720,136 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 	res.ScanStartOffset = scanStart
 	res.ScanEndOffset = scanEnd
 
+	ctx, cancel := context.WithTimeout(parentCtx, time.Duration(maxSeconds)*time.Second)
+	defer cancel()
+
+	sourceName := filepath.Base(filePath)
+
+	// 倒序模式（最新优先）：按 4MB 对齐块从区间末尾向前扫描，单块内正序解析保证堆栈完整再倒序合并
+	if isDesc {
+		cursorEnd := scanEnd
+		if isResuming && req.StartOffset < cursorEnd {
+			cursorEnd = req.StartOffset
+		}
+		approxPayloadBytes := 0
+
+		for cursorEnd > scanStart {
+			if ctx.Err() != nil {
+				res.Truncated = true
+				res.TruncatedReason = "timeout"
+				res.Completed = false
+				res.NextOffset = cursorEnd
+				break
+			}
+
+			rawBlockStart := cursorEnd - reverseBlockBytes
+			if rawBlockStart < scanStart {
+				rawBlockStart = scanStart
+			}
+
+			alignedStart := rawBlockStart
+			skipInitialPartial := false
+			if rawBlockStart > scanStart {
+				// 将块左边界对齐到首个时间戳行首，防止把一条多行 Java 堆栈拦腰截断
+				if _, tsOffset, ok := probeTimestampAt(f, rawBlockStart, cursorEnd); ok && tsOffset > rawBlockStart && tsOffset < cursorEnd {
+					alignedStart = tsOffset
+				}
+			} else if scanStart > 0 {
+				skipInitialPartial = true
+			}
+
+			blockMatches, blockScanned, latestBlockTS, hasLatestTS, blockTimedOut := scanSliceCollectAll(
+				ctx,
+				f,
+				alignedStart,
+				cursorEnd,
+				fileSize,
+				skipInitialPartial,
+				sourceName,
+				startTS,
+				endTS,
+				hasStart,
+				hasEnd,
+				levelFilter,
+				matchRawText,
+				contextLines,
+			)
+			res.ScannedBytes += blockScanned
+
+			if blockTimedOut {
+				res.Truncated = true
+				res.TruncatedReason = "timeout"
+				res.Completed = false
+				res.NextOffset = cursorEnd
+				break
+			}
+
+			// 将该块命中记录按时间倒序（最新在前）追加进最终结果
+			stopped := false
+			for i := len(blockMatches) - 1; i >= 0; i-- {
+				m := blockMatches[i]
+				entrySize := (len(m.Message)+len(m.StackTrace)+len(m.Logger))*13/10 + 160
+				for _, l := range m.ContextBefore {
+					entrySize += len(l) + 8
+				}
+				for _, l := range m.ContextAfter {
+					entrySize += len(l) + 8
+				}
+
+				if len(res.Entries) > 0 && approxPayloadBytes+entrySize > maxSearchPayloadBytes {
+					res.Truncated = true
+					res.TruncatedReason = "size_limit"
+					res.Completed = false
+					res.NextOffset = res.Entries[len(res.Entries)-1].ByteOffset
+					stopped = true
+					break
+				}
+
+				res.Entries = append(res.Entries, m)
+				approxPayloadBytes += entrySize
+				res.TotalMatched = len(res.Entries)
+
+				if len(res.Entries) >= limit {
+					res.Truncated = true
+					res.TruncatedReason = "limit_reached"
+					res.Completed = false
+					res.NextOffset = m.ByteOffset
+					stopped = true
+					break
+				}
+			}
+			if stopped {
+				break
+			}
+
+			cursorEnd = alignedStart
+			if cursorEnd <= scanStart {
+				res.Completed = true
+				res.NextOffset = scanStart
+				break
+			}
+			if hasStart && hasLatestTS && latestBlockTS.Before(startTS.Add(-2*time.Minute)) {
+				res.Completed = true
+				res.NextOffset = scanStart
+				break
+			}
+		}
+
+		if !res.Truncated && cursorEnd <= scanStart {
+			res.Completed = true
+			res.NextOffset = scanStart
+		}
+
+		enforceJSONPayloadBudget(&res, maxSearchPayloadBytes, true)
+		res.DurationMs = time.Since(started).Milliseconds()
+		return res, nil
+	}
+
 	if _, err := f.Seek(scanStart, io.SeekStart); err != nil {
 		return res, fmt.Errorf("seek log file failed: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, time.Duration(maxSeconds)*time.Second)
-	defer cancel()
-
 	reader := bufio.NewReaderSize(f, 256*1024)
-	sourceName := filepath.Base(filePath)
 	pos := scanStart
 	// 仅在首片二分跳转到任意字节处时跳过半行；续扫游标本身就是精确行首
 	if scanStart > 0 && !isResuming {
@@ -667,33 +879,36 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 		if contextLines <= 0 {
 			return
 		}
+		clipped := truncateUTF8(raw, maxSearchContextBytes)
 		if len(recentRing) >= contextLines {
 			copy(recentRing, recentRing[1:])
-			recentRing[len(recentRing)-1] = raw
+			recentRing[len(recentRing)-1] = clipped
 		} else {
-			recentRing = append(recentRing, raw)
+			recentRing = append(recentRing, clipped)
 		}
-	}
-
-	waitingAfter := make([]int, 0, 8)
-	feedAfterContext := func(raw string) {
-		if contextLines <= 0 || len(waitingAfter) == 0 {
-			return
-		}
-		next := waitingAfter[:0]
-		for _, idx := range waitingAfter {
-			res.Entries[idx].ContextAfter = append(res.Entries[idx].ContextAfter, raw)
-			if len(res.Entries[idx].ContextAfter) < contextLines {
-				next = append(next, idx)
-			}
-		}
-		waitingAfter = next
 	}
 
 	approxPayloadBytes := 0
 	stopScanning := false
 	stopResumeOffset := int64(-1)
 	timedOut := false
+
+	waitingAfter := make([]int, 0, 8)
+	feedAfterContext := func(raw string) {
+		if contextLines <= 0 || len(waitingAfter) == 0 {
+			return
+		}
+		clipped := truncateUTF8(raw, maxSearchContextBytes)
+		next := waitingAfter[:0]
+		for _, idx := range waitingAfter {
+			res.Entries[idx].ContextAfter = append(res.Entries[idx].ContextAfter, clipped)
+			approxPayloadBytes += len(clipped) + 8
+			if len(res.Entries[idx].ContextAfter) < contextLines {
+				next = append(next, idx)
+			}
+		}
+		waitingAfter = next
+	}
 
 	finalizeCurrent := func() {
 		if current == nil {
@@ -729,9 +944,9 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 			matchEntry = SearchMatch{
 				Timestamp:  parsed.Timestamp,
 				Level:      parsed.Level,
-				Logger:     parsed.Logger,
+				Logger:     truncateUTF8(parsed.Logger, 128),
 				Source:     sourceName,
-				Message:    parsed.Message,
+				Message:    truncateUTF8(parsed.Message, maxSearchMessageBytes),
 				StackTrace: stackText,
 				StackLines: len(cand.rawStack),
 				ByteOffset: cand.startOffset,
@@ -744,14 +959,19 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 				Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
 				Level:      "INFO",
 				Source:     sourceName,
-				Message:    cand.rawHead,
+				Message:    truncateUTF8(cand.rawHead, maxSearchMessageBytes),
 				ByteOffset: cand.startOffset,
 			}
 		}
 
-		entrySize := len(matchEntry.Message) + len(matchEntry.StackTrace) + len(matchEntry.Logger) + 128
+		// 预估 JSON 转义与后续 context_after 的体积，提前在扫描阶段平滑截断
+		beforeBytes := 0
 		for _, l := range cand.beforeLines {
-			entrySize += len(l) + 4
+			beforeBytes += len(l) + 8
+		}
+		entrySize := (len(matchEntry.Message)+len(matchEntry.StackTrace)+len(matchEntry.Logger))*13/10 + 160 + beforeBytes
+		if contextLines > 0 {
+			entrySize += beforeBytes
 		}
 		if len(res.Entries) > 0 && approxPayloadBytes+entrySize > maxSearchPayloadBytes {
 			res.Truncated = true
@@ -914,6 +1134,244 @@ func SearchLogFile(parentCtx context.Context, filePath string, req SearchRequest
 		}
 	}
 
+	enforceJSONPayloadBudget(&res, maxSearchPayloadBytes, false)
 	res.DurationMs = time.Since(started).Milliseconds()
 	return res, nil
+}
+
+// scanSliceCollectAll 顺序扫描单个对齐块 [sliceStart, sliceEnd)，收集块内全部命中日志（含多行堆栈与上下文），供倒序分块扫描复用。
+func scanSliceCollectAll(
+	ctx context.Context,
+	f *os.File,
+	sliceStart int64,
+	sliceEnd int64,
+	fileSize int64,
+	skipInitialPartial bool,
+	sourceName string,
+	startTS time.Time,
+	endTS time.Time,
+	hasStart bool,
+	hasEnd bool,
+	levelFilter string,
+	matchRawText func(rawHead string, rawStack []string) bool,
+	contextLines int,
+) (matches []SearchMatch, scanned int64, latestTS time.Time, hasLatestTS bool, timedOut bool) {
+	if _, err := f.Seek(sliceStart, io.SeekStart); err != nil {
+		return nil, 0, time.Time{}, false, false
+	}
+
+	reader := bufio.NewReaderSize(f, 256*1024)
+	pos := sliceStart
+	if skipInitialPartial && sliceStart > 0 {
+		partial, err := reader.ReadString('\n')
+		pos += int64(len(partial))
+		if err != nil && len(partial) == 0 {
+			return nil, 0, time.Time{}, false, false
+		}
+	}
+
+	type rawBlockEntry struct {
+		rawHead     string
+		rawStack    []string
+		stackBytes  int
+		startOffset int64
+		entryTS     time.Time
+		hasTS       bool
+		beforeLines []string
+	}
+
+	var current *rawBlockEntry
+	recentRing := make([]string, 0, contextLines)
+	pushRecent := func(raw string) {
+		if contextLines <= 0 {
+			return
+		}
+		clipped := truncateUTF8(raw, maxSearchContextBytes)
+		if len(recentRing) >= contextLines {
+			copy(recentRing, recentRing[1:])
+			recentRing[len(recentRing)-1] = clipped
+		} else {
+			recentRing = append(recentRing, clipped)
+		}
+	}
+
+	waitingAfter := make([]int, 0, 8)
+	feedAfter := func(raw string) {
+		if contextLines <= 0 || len(waitingAfter) == 0 {
+			return
+		}
+		clipped := truncateUTF8(raw, maxSearchContextBytes)
+		next := waitingAfter[:0]
+		for _, idx := range waitingAfter {
+			matches[idx].ContextAfter = append(matches[idx].ContextAfter, clipped)
+			if len(matches[idx].ContextAfter) < contextLines {
+				next = append(next, idx)
+			}
+		}
+		waitingAfter = next
+	}
+
+	finalize := func() {
+		if current == nil {
+			return
+		}
+		cand := current
+		current = nil
+
+		if hasStart && cand.hasTS && cand.entryTS.Before(startTS) {
+			return
+		}
+		if hasEnd && cand.hasTS && cand.entryTS.After(endTS) {
+			return
+		}
+		if !fastLevelHint(cand.rawHead, levelFilter) {
+			return
+		}
+		if !matchRawText(cand.rawHead, cand.rawStack) {
+			return
+		}
+
+		var entry SearchMatch
+		if cand.hasTS {
+			_, parsed := ParseLine(cand.rawHead, sourceName)
+			if levelFilter != "" && parsed.Level != levelFilter {
+				return
+			}
+			stackText := ""
+			if len(cand.rawStack) > 0 {
+				stackText = strings.Join(cand.rawStack, "\n")
+			}
+			entry = SearchMatch{
+				Timestamp:  parsed.Timestamp,
+				Level:      parsed.Level,
+				Logger:     truncateUTF8(parsed.Logger, 128),
+				Source:     sourceName,
+				Message:    truncateUTF8(parsed.Message, maxSearchMessageBytes),
+				StackTrace: stackText,
+				StackLines: len(cand.rawStack),
+				ByteOffset: cand.startOffset,
+			}
+		} else {
+			if levelFilter != "" && levelFilter != "INFO" {
+				return
+			}
+			entry = SearchMatch{
+				Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
+				Level:      "INFO",
+				Source:     sourceName,
+				Message:    truncateUTF8(cand.rawHead, maxSearchMessageBytes),
+				ByteOffset: cand.startOffset,
+			}
+		}
+		if len(cand.beforeLines) > 0 {
+			entry.ContextBefore = cand.beforeLines
+		}
+		matches = append(matches, entry)
+		if contextLines > 0 {
+			waitingAfter = append(waitingAfter, len(matches)-1)
+		}
+	}
+
+	lineCounter := 0
+	for pos < sliceEnd {
+		if lineCounter&1023 == 0 && ctx.Err() != nil {
+			return matches, scanned, latestTS, hasLatestTS, true
+		}
+		lineCounter++
+
+		rawChunk, readErr := reader.ReadString('\n')
+		if len(rawChunk) == 0 && readErr != nil {
+			break
+		}
+		lineStart := pos
+		pos += int64(len(rawChunk))
+		scanned += int64(len(rawChunk))
+
+		trimmed := strings.TrimRight(rawChunk, "\r\n")
+		if strings.TrimSpace(trimmed) == "" {
+			if readErr != nil {
+				break
+			}
+			continue
+		}
+
+		if ts, isTS := fastExtractTimestamp(trimmed); isTS {
+			if !hasLatestTS || ts.After(latestTS) {
+				latestTS = ts
+				hasLatestTS = true
+			}
+			finalize()
+			feedAfter(trimmed)
+
+			if (hasStart && ts.Before(startTS)) || (hasEnd && ts.After(endTS)) {
+				pushRecent(trimmed)
+				if readErr != nil {
+					break
+				}
+				continue
+			}
+
+			var beforeCopy []string
+			if contextLines > 0 && len(recentRing) > 0 {
+				beforeCopy = make([]string, len(recentRing))
+				copy(beforeCopy, recentRing)
+			}
+			current = &rawBlockEntry{
+				rawHead:     trimmed,
+				startOffset: lineStart,
+				entryTS:     ts,
+				hasTS:       true,
+				beforeLines: beforeCopy,
+			}
+			pushRecent(trimmed)
+		} else {
+			feedAfter(trimmed)
+			if current != nil {
+				if len(current.rawStack) < 120 && current.stackBytes < 12000 {
+					current.rawStack = append(current.rawStack, trimmed)
+					current.stackBytes += len(trimmed) + 1
+				}
+			} else if !hasStart && !hasEnd {
+				var beforeCopy []string
+				if contextLines > 0 && len(recentRing) > 0 {
+					beforeCopy = make([]string, len(recentRing))
+					copy(beforeCopy, recentRing)
+				}
+				current = &rawBlockEntry{
+					rawHead:     trimmed,
+					startOffset: lineStart,
+					hasTS:       false,
+					beforeLines: beforeCopy,
+				}
+				finalize()
+			}
+			pushRecent(trimmed)
+		}
+
+		if readErr != nil {
+			break
+		}
+	}
+
+	finalize()
+
+	// 若块末尾有命中记录仍需补齐后续上下文行，且文件后面还有内容，向后多读少量行补齐
+	if contextLines > 0 && len(waitingAfter) > 0 && pos < fileSize {
+		for extra := 0; extra < contextLines*3 && len(waitingAfter) > 0 && pos < fileSize; extra++ {
+			rawChunk, readErr := reader.ReadString('\n')
+			if len(rawChunk) == 0 && readErr != nil {
+				break
+			}
+			pos += int64(len(rawChunk))
+			trimmed := strings.TrimRight(rawChunk, "\r\n")
+			if strings.TrimSpace(trimmed) != "" {
+				feedAfter(trimmed)
+			}
+			if readErr != nil {
+				break
+			}
+		}
+	}
+
+	return matches, scanned, latestTS, hasLatestTS, false
 }
