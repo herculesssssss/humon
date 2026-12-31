@@ -237,7 +237,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5]">
+              <pre className="whitespace-pre-wrap break-words overflow-x-hidden p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5] [overflow-wrap:anywhere]">
                 {buildCmd}
               </pre>
             </div>
@@ -287,7 +287,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
                   )}
                 </button>
               </div>
-              <pre className="max-h-56 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5]">
+              <pre className="max-h-56 whitespace-pre-wrap break-words overflow-x-hidden overflow-y-auto p-3.5 font-mono text-xs leading-relaxed text-[#e5e5e5] [overflow-wrap:anywhere]">
                 {runCmd}
               </pre>
             </div>
@@ -319,7 +319,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now humon-agent`;
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-[#e5e5e5]">
+              <pre className="whitespace-pre-wrap break-words overflow-x-hidden p-3 font-mono text-xs leading-relaxed text-[#e5e5e5] [overflow-wrap:anywhere]">
                 {servicesYamlSample}
               </pre>
             </div>

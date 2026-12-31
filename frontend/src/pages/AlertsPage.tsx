@@ -1050,7 +1050,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({
                 {locale === "zh" ? "支持声明式渠道配置" : "Declarative config supported"}
               </span>
             </div>
-            <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-[#e5e5e5]">
+            <pre className="whitespace-pre-wrap break-words overflow-x-hidden p-4 font-mono text-[13px] leading-relaxed text-[#e5e5e5] [overflow-wrap:anywhere]">
 {`channels:
   - name: "SRE On-Call"
     type: wecom

@@ -74,6 +74,42 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
   const [activeTab, setActiveTab] = useState<"metrics" | "logs">("metrics");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return 720;
+    const saved = Number(localStorage.getItem("humon.drawerWidth"));
+    return Number.isFinite(saved) && saved >= 520 ? saved : 720;
+  });
+
+  // 切到「服务日志」时若当前宽度偏窄，自动适当向左拓宽以便阅读长日志
+  const effectiveWidth =
+    activeTab === "logs" ? Math.max(drawerWidth, 880) : drawerWidth;
+
+  const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setResizing(true);
+    const onMove = (ev: MouseEvent) => {
+      const maxW = Math.max(520, window.innerWidth - 32);
+      const next = Math.min(maxW, Math.max(520, window.innerWidth - ev.clientX));
+      setDrawerWidth(next);
+      try {
+        localStorage.setItem("humon.drawerWidth", String(Math.round(next)));
+      } catch {
+        // ignore storage error
+      }
+    };
+    const onUp = () => {
+      setResizing(false);
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  };
 
   const load = async () => {
     if (assetId === null) return;
@@ -187,10 +223,29 @@ export const AssetDrawer: React.FC<AssetDrawerProps> = ({
       }}
     >
       <div
-        className={`flex h-full w-full flex-col border-l border-[#dfdfdf] bg-white shadow-level-3 transition-[max-width] duration-150 ${
-          activeTab === "logs" ? "max-w-3xl" : "max-w-2xl"
+        style={{ width: `min(100vw, ${effectiveWidth}px)` }}
+        className={`relative flex h-full flex-col border-l border-[#dfdfdf] bg-white shadow-level-3 ${
+          resizing ? "" : "transition-[width] duration-150"
         }`}
       >
+        {/* 左侧可拖拽拉宽手柄 */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title={locale === "zh" ? "向左拖拽加宽抽屉" : "Drag left to widen drawer"}
+          onMouseDown={startResize}
+          className={`group absolute inset-y-0 -left-1.5 z-20 hidden w-3 cursor-col-resize items-center justify-center sm:flex ${
+            resizing ? "bg-[#3ecf8e]/15" : ""
+          }`}
+        >
+          <span
+            className={`h-14 w-1 rounded-full transition-colors ${
+              resizing
+                ? "bg-[#3ecf8e]"
+                : "bg-transparent group-hover:bg-[#3ecf8e]/80"
+            }`}
+          />
+        </div>
         {/* 顶部标题栏 */}
         <div className="flex items-center justify-between border-b border-[#ededed] bg-white px-6 py-4">
           <div className="flex min-w-0 items-center gap-2.5">

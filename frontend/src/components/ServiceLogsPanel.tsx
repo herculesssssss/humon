@@ -183,13 +183,13 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
         ) : !data || data.entries.length === 0 ? (
           <div className="py-16 text-center text-xs text-[#8c8c8c]">{t("logs.empty")}</div>
         ) : (
-          <div className="max-h-[540px] divide-y divide-[#202020] overflow-y-auto font-mono text-[12px] leading-[1.55]">
+          <div className="max-h-[calc(100vh-250px)] divide-y divide-[#202020] overflow-x-hidden overflow-y-auto font-mono text-[12px] leading-[1.55]">
             {data.entries.map((entry) => {
               const hasStack = Boolean(entry.stack_trace);
               const isExpanded = Boolean(expandedIds[entry.id]);
               return (
                 <div key={entry.id} className="px-3.5 py-2.5 transition-colors hover:bg-[#1a1a1a]">
-                  <div className="flex items-start gap-2.5">
+                  <div className="flex min-w-0 items-start gap-2.5">
                     <span className="shrink-0 tabular-nums text-[#737373]">
                       {formatLogTime(entry.logged_at)}
                     </span>
@@ -200,14 +200,16 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                     >
                       {entry.level}
                     </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <div className="min-w-0 flex-1 overflow-hidden">
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                         {entry.logger && (
-                          <span className="max-w-[220px] truncate text-[#9ca3af]" title={entry.logger}>
+                          <span className="max-w-full truncate text-[#9ca3af]" title={entry.logger}>
                             {entry.logger}
                           </span>
                         )}
-                        <span className="break-words text-[#f5f5f5]">{entry.message}</span>
+                        <span className="min-w-0 whitespace-pre-wrap break-words text-[#f5f5f5] [overflow-wrap:anywhere]">
+                          {entry.message}
+                        </span>
                       </div>
 
                       {hasStack && (
@@ -249,7 +251,7 @@ export const ServiceLogsPanel: React.FC<ServiceLogsPanelProps> = ({ assetId, tim
                       )}
 
                       {hasStack && isExpanded && (
-                        <pre className="mt-2 overflow-x-auto rounded-[6px] border border-[#2a2a2a] border-l-2 border-l-[#ef4444] bg-[#0b0b0b] p-3 text-[11.5px] leading-[1.5] text-[#d4d4d4]">
+                        <pre className="mt-2 whitespace-pre-wrap break-words overflow-x-hidden rounded-[6px] border border-[#2a2a2a] border-l-2 border-l-[#ef4444] bg-[#0b0b0b] p-3 text-[11.5px] leading-[1.5] text-[#d4d4d4] [overflow-wrap:anywhere]">
                           {entry.stack_trace}
                         </pre>
                       )}
